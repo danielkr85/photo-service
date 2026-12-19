@@ -1,0 +1,31 @@
+package com.narvalo.photoservice.dto.response;
+
+import com.narvalo.photoservice.entity.UserRole;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.time.LocalDateTime;
+
+/**
+ * Response DTO for users. Never carries credentials.
+ */
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class UserResponseDto {
+
+    private Long id;
+    private String email;
+    private String displayName;
+    private UserRole role;
+    private boolean enabled;
+    /** Whether the user can sign in with a password. */
+    private boolean passwordLogin;
+    /** Whether a Google account is linked (set on the user's first Google sign-in). */
+    private boolean googleLinked;
+    private LocalDateTime createdAt;
+    private LocalDateTime updatedAt;
+}

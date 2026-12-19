@@ -1,0 +1,6 @@
+/mvnw text eol=lf
+*.cmd text eol=crlf
+*.java text eol=lf
+*.sql text eol=lf
+*.properties text eol=lf
+*.md text eol=lf
