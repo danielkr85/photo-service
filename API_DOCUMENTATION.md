@@ -1,16 +1,19 @@
 # Photo Service — API Reference
 
-REST API for the photo album: users and groups, and (coming next) the media library with tag-based access control,
-uploads to S3 and admin backfill scans.
+REST API for the photo album: users and groups, the media library with tag-based access control, and uploads
+straight from the browser to S3 (MinIO locally). Video processing and admin backfill scans come next.
 
 - **Base URL**: `/api/v1`. In production the UI and API share one origin behind the edge proxy, so the UI calls the
   relative path `/api/v1`; locally the API runs at `http://localhost:8080/api/v1`.
-- **Format**: JSON. Timestamps are ISO date-times (`2026-11-09T14:33:36.2435792`).
+- **Format**: JSON. Audit timestamps on users, groups and tags are local ISO date-times
+  (`2026-11-09T14:33:36.2435792`); everything on media (`takenAt`, `createdAt`, URL expiry) is an instant in UTC
+  (`2021-06-01T10:15:30Z`).
 - **Source of truth**: if this document and the code disagree, the code wins. Update this file whenever an
   endpoint, DTO field, rule or error changes.
 
 Contents: [Authentication](#authentication) · [Errors](#errors) · [Enums](#enums) · [Auth](#auth-endpoints) ·
-[Current user](#current-user) · [Admin users](#admin-users) · [Admin groups](#admin-groups)
+[Current user](#current-user) · [Admin users](#admin-users) · [Admin groups](#admin-groups) ·
+[Who sees what](#who-sees-what) · [Tags](#tags) · [Admin tags](#admin-tags) · [Uploads](#uploads) · [Media](#media)
 
 
 ## Authentication
@@ -66,6 +69,8 @@ Every error uses one format:
 }
 ```
 
+A 409 on `POST /uploads` for a file already in the library adds `existingMediaId` (only if you can see that item).
+
 Validation errors (400) add `fields`:
 
 ```json
@@ -95,6 +100,9 @@ Validation errors (400) add `fields`:
 | Enum | Values |
 |---|---|
 | `UserRole` | `USER`, `ADMIN` |
+| `MediaType` | `PHOTO`, `VIDEO` (video uploads are not accepted yet) |
+| `MediaStatus` | `UPLOADING` (bytes not all sent), `PROCESSING` (thumbnails being made), `READY`, `FAILED` (original kept, no thumbnails; see `processingError`) |
+| `TakenAtSource` | `EXIF` (the file's own capture time), `FILE_MTIME` (the file's last-modified time), `UPLOAD` (upload time), `MANUAL` (set by the owner) |
 
 ---
 
@@ -191,7 +199,8 @@ ADMIN only (others get 403). There is no public sign-up: this is how users are c
 ## Admin groups
 
 ADMIN only (others get 403). Groups are how photos are shared: an admin grants a tag to a group, and every member
-can then see every item carrying that tag (tag grants arrive with the media library).
+can then see every item carrying that tag (see [Admin tags](#admin-tags)). Deleting a group also removes its tag
+grants.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
@@ -220,3 +229,175 @@ can then see every item carrying that tag (tag grants arrive with the media libr
 ```
 
 `members` is sorted by display name.
+
+---
+
+## Who sees what
+
+Every media endpoint applies one rule. An item is **visible** to you if:
+
+- you own it (all statuses, unfinished uploads included);
+- you are an ADMIN and it has been uploaded (`PROCESSING`, `READY` or `FAILED`); or
+- it is `READY` and carries at least one tag that an admin has shared with a group you belong to.
+
+Untagged items, and items whose tags aren't shared with any of your groups, are private to the owner. Only the
+**owner** changes an item's tags and metadata — admins included. Not visible → **404** (its existence stays
+hidden); visible but not yours to change → **403**.
+
+---
+
+## Tags
+
+Any signed-in user.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/tags` | — | 200 `Tag[]` sorted by name |
+| POST | `/tags` | `{ name }` | 201 `Tag` |
+
+- `name`: required, at most 100 characters; trimmed and inner whitespace collapsed (`" Holidays  2024 "` →
+  `"Holidays 2024"`). Unique case-insensitively: 409 `"A tag named 'Holidays 2024' already exists"`.
+
+**`Tag`** — `sharedWith` lists the groups whose members see items carrying the tag (sorted by name; `[]` = shares
+nothing):
+
+```json
+{ "id": 4, "name": "Holidays 2024", "sharedWith": [ { "id": 3, "name": "Family" } ] }
+```
+
+---
+
+## Admin tags
+
+ADMIN only.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| PUT | `/admin/tags/{id}` | `{ name }` | 200 `Tag` (rename; same rules and 409 as create) |
+| PUT | `/admin/tags/{id}/grants` | `{ groupIds: number[] }` | 200 `Tag` |
+| DELETE | `/admin/tags/{id}` | — | 204 |
+
+- **Grants** are replaced as a whole (`[]` stops sharing). Unknown group → 404 `"Group not found with ID: <id>"`
+  and nothing changes.
+- **Delete** removes the tag from every item, which can make items private again.
+
+---
+
+## Uploads
+
+The browser sends file bytes **directly to S3** using presigned URLs; the API never receives them.
+
+1. Hash the file (SHA-256, lower-case hex) and `POST /uploads`.
+2. Split the file into `partSize` chunks. PUT chunk `n` (bytes `(n-1)*partSize` up to `n*partSize`) to `parts[n-1].url`
+   with no `Authorization` header. Keep each response's `ETag` header (the bucket's CORS exposes it).
+3. `POST /uploads/{mediaId}/complete` with every part number and ETag. The item becomes `PROCESSING`; a background
+   worker checks the SHA-256, reads EXIF and makes the thumbnail and preview, then it becomes `READY` (or `FAILED`).
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| POST | `/uploads` | `{ filename, size, mimeType, sha256, lastModified? }` | 201 `Upload` |
+| POST | `/uploads/{mediaId}/complete` | `{ parts: [ { partNumber, etag } ] }` | 200 `MediaDetail` |
+| DELETE | `/uploads/{mediaId}` | — | 204 (abandon; owner only) |
+
+- `filename`: required, at most 255. `size`: bytes, 1 to 50 GiB. `sha256`: 64 lower-case hex characters.
+  `lastModified`: the file's last-modified instant; used as the capture time when the photo has no EXIF date
+  (ignored if in the future or before 1826).
+- `mimeType`: may be `""` (Windows browsers send no type for HEIC): the file extension decides then. Accepted:
+  JPEG, PNG, GIF, WebP, HEIC/HEIF, TIFF, BMP; anything else → 400.
+- **Duplicates**: a file whose SHA-256 is already in the library → 409 `"This file is already in the library"` with
+  `existingMediaId` if you can see it. Your own unfinished upload of the same file is discarded and started over.
+- **Complete**: the parts must be numbered 1..`parts.length` from `Upload`, each once (else 400). A wrong
+  ETag → 400. If the stored size doesn't match `size`, the upload is discarded (400): start again. Completing twice
+  → 400 `"This upload is already complete"`.
+- Uploads not completed within 24 hours are removed. Presigned URLs expire at `expiresAt` (1 hour by default).
+- If the bytes don't match `sha256`, processing fails permanently: status `FAILED`, `processingError`
+  `"The uploaded file doesn't match its checksum"`.
+
+**`Upload`**:
+
+```json
+{
+  "mediaId": "6a1f…", "partSize": 16777216, "expiresAt": "2026-12-19T15:44:00Z",
+  "parts": [ { "partNumber": 1, "url": "https://bucket.s3…/originals/2026/12/6a1f….jpg?partNumber=1&uploadId=…" } ]
+}
+```
+
+---
+
+## Media
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/media` | query below | 200 `MediaPage` |
+| GET | `/media/{id}` | — | 200 `MediaDetail` |
+| PATCH | `/media/{id}` | `{ title?, description?, takenAt? }` | 200 `MediaDetail` (owner) |
+| PUT | `/media/{id}/tags` | `{ tagIds: number[] }` | 200 `MediaDetail` (owner; replaces all tags) |
+| POST | `/media/bulk/tags` | `{ mediaIds: uuid[], add?: number[], remove?: number[] }` | 200 `{ updated }` |
+
+**Listing** (`GET /media`): newest first by `takenAt` (ties by id), never including unfinished uploads. All
+parameters are optional and combine with AND:
+
+| Parameter | Meaning |
+|---|---|
+| `cursor` | `nextCursor` from the previous page; omit for the first page. Malformed → 400 |
+| `size` | 1–100, default 50 |
+| `type` | `PHOTO` or `VIDEO` |
+| `from`, `to` | `yyyy-MM-dd`, inclusive, in the household time zone (`APP_TIME_ZONE`) |
+| `tags` | comma-separated tag ids; with `tagMode=any` (default) items carrying any of them, `all` items carrying every one |
+| `untagged` | `true`: only items with no tags |
+| `owner` | `me`, `others`, or a user id |
+| `q` | case-insensitive text in title, description or file name |
+
+Paging is by keyset: items added while scrolling never shift or repeat pages. `nextCursor` is `null` on the last
+page.
+
+**Editing** (owner only): `title` (at most 255) and `description` (at most 4000) are replaced each time —
+omitted, `null` or blank clears them. `takenAt` changes only when present and sets `takenAtSource` to `MANUAL`.
+Unknown tag id → 404 `"Tag not found with ID: <id>"`.
+
+**Bulk tags**: at most 500 items. All-or-nothing: every item must be yours (else 404/403 and nothing changes); a
+tag can't be both added and removed (400).
+
+**URLs**: `thumbUrl`, `previewUrl` and `originalUrl` are presigned S3 GET URLs. Use them directly in
+`<img>` or as links, **without** an `Authorization` header. They stay the same for a while, so browsers cache the
+images, and are valid until at least `urlsExpireAt`. Fetch the item again for fresh ones. `originalUrl` downloads
+the file under its original name. Thumbnails (longest edge 512 px) and previews (2048 px) are upright and carry no
+metadata (no GPS). They are WebP in production; machines without libvips write JPEG. Before processing finishes
+they are `null`.
+
+**`MediaPage`**:
+
+```json
+{
+  "items": [ {
+    "id": "6a1f…", "type": "PHOTO", "status": "READY", "takenAt": "2021-06-01T10:15:30Z",
+    "width": 4032, "height": 3024, "durationMs": null, "title": null,
+    "ownerId": 2, "mine": true, "thumbUrl": "https://…"
+  } ],
+  "nextCursor": "MjAyMS0wNi0wMVQxMDoxNTozMFp8NmExZi4uLg"
+}
+```
+
+`width`/`height` are upright (EXIF rotation applied) and `null` until processed.
+
+**`MediaDetail`**:
+
+```json
+{
+  "id": "6a1f…", "type": "PHOTO", "status": "READY",
+  "owner": { "id": 2, "displayName": "Alice" }, "mine": true, "canEdit": true,
+  "originalFilename": "IMG_0042.HEIC", "sizeBytes": 2483112, "mimeType": "image/heic",
+  "width": 3024, "height": 4032, "durationMs": null,
+  "takenAt": "2021-06-01T10:15:30Z", "takenAtSource": "EXIF",
+  "cameraMake": "Apple", "cameraModel": "iPhone 13", "lens": "iPhone 13 back camera 5.1mm f/1.6",
+  "iso": 50, "fNumber": 1.6, "exposureTime": "1/1124", "focalLength": 5.1,
+  "latitude": 40.6892, "longitude": -74.0445,
+  "title": "Sunset", "description": null, "processingError": null,
+  "tags": [ { "id": 4, "name": "Holidays 2024", "sharedWith": [ { "id": 3, "name": "Family" } ] } ],
+  "thumbUrl": "https://…", "previewUrl": "https://…", "originalUrl": "https://…",
+  "urlsExpireAt": "2026-12-19T15:44:00Z", "createdAt": "2026-12-19T14:44:00Z"
+}
+```
+
+`canEdit` is true only for the owner. Capture time without an offset in the EXIF is read in the household time
+zone (`APP_TIME_ZONE`).

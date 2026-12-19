@@ -99,7 +99,11 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DuplicateResourceException.class)
     public ResponseEntity<ErrorResponseDto> handleDuplicate(DuplicateResourceException ex,
             HttpServletRequest request) {
-        return build(HttpStatus.CONFLICT, ex.getMessage(), request, null);
+        ResponseEntity<ErrorResponseDto> response = build(HttpStatus.CONFLICT, ex.getMessage(), request, null);
+        if (ex instanceof DuplicateMediaException duplicate && response.getBody() != null) {
+            response.getBody().setExistingMediaId(duplicate.getExistingMediaId());
+        }
+        return response;
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)

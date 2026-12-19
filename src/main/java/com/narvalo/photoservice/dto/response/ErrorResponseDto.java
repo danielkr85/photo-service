@@ -26,6 +26,8 @@ public class ErrorResponseDto {
     private String message;
     private String path;
     private List<FieldErrorDto> fields;
+    /** Only on a 409 for an upload whose file is already in the library, and only if the caller can see it. */
+    private java.util.UUID existingMediaId;
 
     public record FieldErrorDto(String field, String message) { }
 }

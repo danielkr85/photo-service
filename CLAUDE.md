@@ -1,22 +1,24 @@
 # Project Rules — Photo Service
 
-Photo album REST API: users and groups (Google sign-in), and next the media library (photos + videos in S3),
-tag-based access control, uploads and admin backfill scans. Sibling projects: `../photo-database` (PostgreSQL
-runtime + full-stack compose) and `../photo-ui` (Angular). The build plan is the source of truth for upcoming
-work. **Brand-new app with no users**: change APIs and schema directly, no compatibility shims.
+Photo album REST API: users and groups (Google sign-in), the media library (photos in S3; videos next), tag-based
+access control and browser-to-S3 uploads. Admin backfill scans come next.
+Sibling projects: `../photo-database` (PostgreSQL runtime + full-stack compose) and `../photo-ui` (Angular). The
+build plan is the source of truth for upcoming work. **Brand-new app with no users**: change APIs and schema
+directly, no compatibility shims.
 
 Built from `../../finances-service` (auth, security, error handling, user admin copied and adapted). Keep the
 shared pieces behaving the same; when fixing a bug in one, check the other.
 
 ## Identity
 - **Tech**: Spring Boot 4.0.6 · Java 25 · Maven · Lombok · Spring Data JPA · Bean Validation · Flyway ·
-  PostgreSQL 18 · Testcontainers
+  PostgreSQL 18 · AWS SDK v2 (S3) · metadata-extractor · libvips CLI · Testcontainers (PostgreSQL, MinIO)
 - **Group**: `com.narvalo` · **Artifact**: `photo-service` · package `com.narvalo.photoservice`
 
 ## Architecture (3 layers, strict direction)
 Controller → Service (interface + `service/impl`) → Repository; entities never leave services (static mappers in
 `mapper/` build DTOs). Same package layout as finances-service: `config/ controller/ dto/{request,response}/
-entity/ exception/ mapper/ repository/ security/ service/`.
+entity/ exception/ mapper/ repository/ security/ service/`, plus `storage/` (S3 behind `ObjectStorage`) and
+`processing/` (job queue, worker, metadata, image resizing). New DTOs are records.
 
 ## Domain (so far)
 - **User**: copied from finances (email lower-cased + unique, BCrypt `passwordHash` nullable for Google-only users,
@@ -29,8 +31,25 @@ entity/ exception/ mapper/ repository/ security/ service/`.
 - **Auth** (unchanged from finances): HS256 access JWT (15 min, issuer `photo-service`), rotating refresh token in
   an `HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth` cookie stored as a SHA-256 hash, Google ID-token sign-in
   where the users table is the allowlist, per-IP auth rate limit and per-email login lockout.
+- **Tag** (`tags`): unique case-insensitively, whitespace-normalized; any user creates, admins rename/delete and
+  **grant** it to groups (`tag_grants`, replaced as a whole). A grant is what shares items.
+- **Media** (`media`, UUID id): owner, type, status `UPLOADING → PROCESSING → READY | FAILED`, unique `sha256`
+  (no duplicate files, ever), `originalKey` `originals/yyyy/mm/{id}.{ext}`, EXIF fields, `takenAt` + source, owner
+  title/description, tags (`media_tags`). Derivatives (`media_derivatives`: THUMB 512 px, PREVIEW 2048 px) at
+  `derivatives/{id}/{kind}.{webp|jpg}`. Media timestamps are `Instant`s truncated to microseconds, set from
+  `Clock` (no JPA auditing).
+- **Uploads**: `POST /uploads` → presigned multipart part URLs (16 MiB parts) → browser PUTs to S3 →
+  `/complete` → `processing_jobs` row. Stale `UPLOADING` rows are removed after 24 h (`MaintenanceScheduler`).
+- **Processing**: `ProcessingWorker` polls and claims jobs with `UPDATE … FOR UPDATE SKIP LOCKED … RETURNING`
+  (expired locks are reclaimed), runs `MediaProcessor` on virtual threads: download, verify SHA-256, EXIF
+  (`MetadataReader`), resize (`VipsImageResizer` when `vipsthumbnail` is on the PATH, i.e. in Docker;
+  `JavaImageResizer` fallback for JPEG/PNG/GIF/BMP on Windows), upload, `JobService.finish`. `JobService` holds
+  the short transactions; no transaction spans I/O. Retryable failures back off (attempts² minutes) up to
+  `maxAttempts`; `UnsupportedMediaException`/checksum mismatch fail at once.
+- **Presigned GETs** are cached in `S3ObjectStorage` and reused until a quarter of their TTL is left, so URLs
+  stay stable and browsers cache images.
 
-## Access control rules (coming with media; keep to these)
+## Access control rules (keep to these)
 - Visible = owner, or ADMIN, or the item carries a tag granted to a group the user belongs to. Untagged = private.
 - Only the owner edits tags and metadata (admins can trash and transfer ownership, never edit others' tags).
 - Not visible → 404 (hides existence); visible but not allowed → 403. All checks go through one guard plus one
@@ -60,17 +79,25 @@ entity/ exception/ mapper/ repository/ security/ service/`.
 - `postgres`: against the photo-database dev container (`SPRING_DATASOURCE_*`, `APP_JWT_SECRET` required).
 - `prod`: set by the Docker image; datasource and secrets required, forward headers trusted, health only.
 - Env vars: `APP_JWT_SECRET` (≥ 32 bytes), `APP_CORS_ALLOWED_ORIGINS`, `APP_ADMIN_EMAIL` / `APP_ADMIN_PASSWORD`,
-  `APP_GOOGLE_CLIENT_ID`; with media: `AWS_REGION`, `APP_S3_BUCKET`, AWS credentials, `APP_PROCESSING_WORKERS`,
-  `APP_PROCESSING_WORK_DIR`.
+  `APP_GOOGLE_CLIENT_ID`; media: `AWS_REGION`, `APP_S3_BUCKET`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (empty =
+  default AWS chain), `APP_S3_ENDPOINT`/`APP_S3_PUBLIC_ENDPOINT`/`APP_S3_PATH_STYLE` (S3-compatible stores),
+  `APP_S3_PRESIGN_TTL` (default 1h), `APP_S3_CREATE_BUCKET`; processing: `APP_PROCESSING_ENABLED`,
+  `APP_PROCESSING_WORKERS`, `APP_PROCESSING_WORK_DIR`, `APP_TIME_ZONE` (zone for EXIF times without offset).
+- `postgres` profile also uses the photo-database dev **MinIO** (`localhost:9000`, bucket `photos` created on
+  startup, `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`).
 - `Dockerfile`: multi-stage, layered jar, non-root, runtime adds `ffmpeg` and `libvips-tools` for media
   processing.
 
 ## Testing
 - JUnit 5 + Mockito unit tests (`@ExtendWith(MockitoExtension.class)`); controller/error-format tests with
   standalone MockMvc + `GlobalExceptionHandler`.
-- Integration tests: `@SpringBootTest @Import(TestcontainersConfiguration.class) @ActiveProfiles("local")` +
-  MockMvc with `springSecurity()`; `TestDatabase.clear(context)` empties tables child-first and resets rate
-  limits. Add new repositories to it in FK order.
+- Integration tests: annotate with `@IntegrationTest` (one shared context: PostgreSQL + MinIO containers, poller
+  off) + MockMvc with `springSecurity()`. Run queued jobs with `ProcessingWorker.drain()`. Uploads in tests do
+  what the browser does: PUT to the presigned URL with `java.net.http.HttpClient`.
+  `TestDatabase.clear(context)` empties tables child-first and resets rate limits. Add new repositories to it in FK order.
+- MinIO image: `cgr.dev/chainguard/minio:latest` (MinIO stopped publishing to Docker Hub and Quay; pulls of
+  `minio/minio` fail with 403).
+- PostgreSQL orders `uuid` byte-wise (= hex text order), unlike `UUID.compareTo`; compare `toString()` in tests.
 - Testcontainers talks to podman through the Docker-compatible pipe; `podman machine start` first. The occasional
   `Connection refused` lines at startup are Ryuk retrying and are harmless.
 

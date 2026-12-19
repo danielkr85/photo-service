@@ -1,13 +1,18 @@
 package com.narvalo.photoservice.security;
 
 import com.narvalo.photoservice.repository.GroupRepository;
+import com.narvalo.photoservice.repository.MediaDerivativeRepository;
+import com.narvalo.photoservice.repository.MediaRepository;
+import com.narvalo.photoservice.repository.ProcessingJobRepository;
 import com.narvalo.photoservice.repository.RefreshTokenRepository;
+import com.narvalo.photoservice.repository.TagRepository;
 import com.narvalo.photoservice.repository.UserRepository;
 import org.springframework.context.ApplicationContext;
 
 /**
  * Resets shared state between integration tests: empties the test database (children before parents) and the
- * in-memory auth rate limits, which would otherwise carry over within the shared application context.
+ * in-memory auth rate limits, which would otherwise carry over within the shared application context. Bucket
+ * objects are left behind; keys are random, so they never collide.
  */
 public final class TestDatabase {
 
@@ -16,6 +21,10 @@ public final class TestDatabase {
     public static void clear(ApplicationContext context) {
         context.getBean(AuthRequestRateLimiter.class).reset();
         context.getBean(LoginAttemptThrottle.class).reset();
+        context.getBean(ProcessingJobRepository.class).deleteAllInBatch();
+        context.getBean(MediaDerivativeRepository.class).deleteAllInBatch();
+        context.getBean(MediaRepository.class).deleteAll(); // also clears media_tags
+        context.getBean(TagRepository.class).deleteAll(); // also clears tag_grants
         context.getBean(GroupRepository.class).deleteAll();
         context.getBean(RefreshTokenRepository.class).deleteAll();
         context.getBean(UserRepository.class).deleteAll();

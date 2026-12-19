@@ -11,4 +11,7 @@ public interface CurrentUser {
      *         no authenticated user
      */
     Long id();
+
+    /** Whether the caller has the ADMIN role (from the access token). */
+    boolean isAdmin();
 }
