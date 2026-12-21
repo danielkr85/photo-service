@@ -196,6 +196,13 @@ class ScanIntegrationTest {
                 .andExpect(jsonPath("$.classifications.IN_LIBRARY").value(4))
                 .andExpect(jsonPath("$.classifications.UNSUPPORTED").value(1));
 
+        // A match in the trash is flagged: deleting the source copy could lose the last one.
+        assertThat(items(rescan).get("2019/sunset.jpg")).containsEntry("matchedInTrash", false);
+        String matched = (String) items(rescan).get("2019/sunset.jpg").get("matchedMediaId");
+        call(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/v1/media/" + matched),
+                adminToken).andExpect(status().isNoContent());
+        assertThat(items(rescan).get("2019/sunset.jpg")).containsEntry("matchedInTrash", true);
+
         call(delete("/api/v1/admin/scans/" + scanId), adminToken).andExpect(status().isNoContent());
         call(get("/api/v1/admin/scans"), adminToken).andExpect(jsonPath("$", hasSize(1)));
     }

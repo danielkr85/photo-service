@@ -14,7 +14,7 @@ straight from the browser to S3 (MinIO locally), and admin backfill scans of fol
 Contents: [Authentication](#authentication) · [Errors](#errors) · [Enums](#enums) · [Auth](#auth-endpoints) ·
 [Current user](#current-user) · [Admin users](#admin-users) · [Admin groups](#admin-groups) ·
 [Who sees what](#who-sees-what) · [Tags](#tags) · [Admin tags](#admin-tags) · [Uploads](#uploads) · [Media](#media) ·
-[Admin scans](#admin-scans)
+[Trash](#trash) · [Admin media](#admin-media) · [Admin jobs](#admin-jobs) · [Admin scans](#admin-scans)
 
 
 ## Authentication
@@ -192,7 +192,8 @@ ADMIN only (others get 403). There is no public sign-up: this is how users are c
   (12–72 chars) — leave it out for a user who will only sign in with Google.
 - **Update**: all fields except `password` are required. Setting `password` resets it; resetting it or setting
   `enabled: false` signs the user out everywhere. An admin can't demote, disable or delete themselves (400).
-- **Delete**: removes the user's group memberships; fails with 409 while the user still owns media.
+- **Delete**: removes the user's group memberships. 409 while the user still owns media, trash included
+  (transfer it first, see [Admin media](#admin-media)), or while scans import for them (delete those first).
 
 
 ---
@@ -239,10 +240,10 @@ Every media endpoint applies one rule. An item is **visible** to you if:
 
 - you own it (all statuses, unfinished uploads included);
 - you are an ADMIN and it has been uploaded (`IMPORTING`, `PROCESSING`, `READY` or `FAILED`); or
-- it is `READY` and carries at least one tag that an admin has shared with a group you belong to.
+- it is `READY`, not in the trash, and carries at least one tag that an admin has shared with a group you belong to.
 
 Untagged items, and items whose tags aren't shared with any of your groups, are private to the owner. Only the
-**owner** changes an item's tags and metadata — admins included. Not visible → **404** (its existence stays
+**owner** changes an item's tags and metadata — admins can't, but they can trash, restore and transfer any item. Not visible → **404** (its existence stays
 hidden); visible but not yours to change → **403**.
 
 ---
@@ -305,9 +306,11 @@ The browser sends file bytes **directly to S3** using presigned URLs; the API ne
   `lastModified`: the file's last-modified instant; used as the capture time when the photo has no EXIF date
   (ignored if in the future or before 1826).
 - `mimeType`: may be `""` (Windows browsers send no type for HEIC): the file extension decides then. Accepted:
-  photos JPEG, PNG, GIF, WebP, HEIC/HEIF, TIFF, BMP; videos MP4, MOV, M4V, 3GP, AVI, MKV, WebM; anything else → 400.
+  photos JPEG, PNG, GIF, WebP, HEIC/HEIF, TIFF, BMP and camera RAW (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2; always
+  decided by the extension); videos MP4, MOV, M4V, 3GP, AVI, MKV, WebM; anything else → 400.
 - **Duplicates**: a file whose SHA-256 is already in the library → 409 `"This file is already in the library"` with
-  `existingMediaId` if you can see it. Your own unfinished upload of the same file is discarded and started over.
+  `existingMediaId` if you can see it (`"This file is in the trash; restore it instead of uploading it again"` if
+  that item is in the trash). Your own unfinished upload of the same file is discarded and started over.
 - **Complete**: the parts must be numbered 1..`parts.length` from `Upload`, each once (else 400). A wrong
   ETag → 400. If the stored size doesn't match `size`, the upload is discarded (400): start again. Completing twice
   → 400 `"This upload is already complete"`.
@@ -335,6 +338,11 @@ The browser sends file bytes **directly to S3** using presigned URLs; the API ne
 | PATCH | `/media/{id}` | `{ title?, description?, takenAt? }` | 200 `MediaDetail` (owner) |
 | PUT | `/media/{id}/tags` | `{ tagIds: number[] }` | 200 `MediaDetail` (owner; replaces all tags) |
 | POST | `/media/bulk/tags` | `{ mediaIds: uuid[], add?: number[], remove?: number[] }` | 200 `{ updated }` |
+| GET | `/media/timeline` | the listing's filters | 200 `[ { month, count, cursor } ]` |
+| GET | `/media/facets` | — | 200 `{ cameras: string[] }` |
+| DELETE | `/media/{id}` | — | 204 (owner or admin; moves it to the [trash](#trash)) |
+| POST | `/media/{id}/restore` | — | 200 `MediaDetail` (owner or admin) |
+| POST | `/media/bulk/trash`, `/media/bulk/restore` | `{ mediaIds: uuid[] }` (1–500) | 200 `{ updated }` |
 
 **Listing** (`GET /media`): newest first by `takenAt` (ties by id), never including unfinished uploads. All
 parameters are optional and combine with AND:
@@ -349,11 +357,18 @@ parameters are optional and combine with AND:
 | `untagged` | `true`: only items with no tags |
 | `owner` | `me`, `others`, or a user id |
 | `q` | case-insensitive text in title, description or file name |
+| `camera` | exact camera model (see `/media/facets`) |
+| `hasLocation` | `true`: only items with GPS coordinates |
+| `trash` | `true`: list the trash instead of the library |
 
 Paging is by keyset: items added while scrolling never shift or repeat pages. `nextCursor` is `null` on the last
 page.
 
-**Editing** (owner only): `title` (at most 255) and `description` (at most 4000) are replaced each time —
+**Timeline**: how many of the matching items were taken in each month (`month` is `yyyy-MM` in the household time
+zone), newest first, months without items left out. Passing a month's `cursor` to `GET /media` with the same filters
+lists from that month's newest item on. **Facets**: the camera models among the items you can see.
+
+**Editing** (owner only; 400 `"This item is in the trash; restore it first"`): `title` (at most 255) and `description` (at most 4000) are replaced each time —
 omitted, `null` or blank clears them. `takenAt` changes only when present and sets `takenAtSource` to `MANUAL`.
 Unknown tag id → 404 `"Tag not found with ID: <id>"`.
 
@@ -365,7 +380,8 @@ tag can't be both added and removed (400).
 images, and are valid until at least `urlsExpireAt`. Fetch the item again for fresh ones. `originalUrl` downloads
 the file under its original name. Thumbnails (longest edge 512 px) and previews (2048 px) are upright and carry no
 metadata (no GPS). They are WebP in production; machines without libvips write JPEG. Before processing finishes
-they are `null`.
+they are `null`. RAW files are shown through the largest JPEG the camera embedded in them (`width`/`height` are that
+picture's); one without any fails with `"This RAW file has no embedded preview to show"`.
 
 **Videos**: the thumbnail and preview come from a frame about a second in. `durationMs`, `videoCodec` and
 `audioCodec` come from ffprobe; capture time and location from the file's QuickTime/MP4 tags. `playbackUrl`
@@ -381,7 +397,7 @@ it (H.264 8-bit in MP4/MOV with AAC/MP3 or no audio), otherwise an H.264/AAC MP4
   "items": [ {
     "id": "6a1f…", "type": "PHOTO", "status": "READY", "takenAt": "2021-06-01T10:15:30Z",
     "width": 4032, "height": 3024, "durationMs": null, "title": null,
-    "ownerId": 2, "mine": true, "thumbUrl": "https://…"
+    "ownerId": 2, "mine": true, "thumbUrl": "https://…", "purgeAt": null
   } ],
   "nextCursor": "MjAyMS0wNi0wMVQxMDoxNTozMFp8NmExZi4uLg"
 }
@@ -395,6 +411,7 @@ it (H.264 8-bit in MP4/MOV with AAC/MP3 or no audio), otherwise an H.264/AAC MP4
 {
   "id": "6a1f…", "type": "PHOTO", "status": "READY",
   "owner": { "id": 2, "displayName": "Alice" }, "mine": true, "canEdit": true,
+  "canTrash": true, "deletedAt": null, "purgeAt": null,
   "originalFilename": "IMG_0042.HEIC", "sizeBytes": 2483112, "mimeType": "image/heic",
   "width": 3024, "height": 4032, "durationMs": null,
   "takenAt": "2021-06-01T10:15:30Z", "takenAtSource": "EXIF",
@@ -408,8 +425,62 @@ it (H.264 8-bit in MP4/MOV with AAC/MP3 or no audio), otherwise an H.264/AAC MP4
 }
 ```
 
-`canEdit` is true only for the owner. Capture time without an offset in the EXIF is read in the household time
+`canEdit` is true only for the owner, and never in the trash; `canTrash` for the owner and admins. `deletedAt` and
+`purgeAt` are set while the item is in the trash. Capture time without an offset in the EXIF is read in the household time
 zone (`APP_TIME_ZONE`).
+
+---
+
+## Trash
+
+Deleting moves an item to the trash. There it disappears from the library, the timeline and everyone it was shared
+with; the owner and admins can still open and restore it (`GET /media?trash=true`: your own trashed items, for admins
+everyone's). Tags are kept, so a restored item is shared as before.
+
+- After 30 days (`APP_TRASH_RETENTION`, e.g. `30d`) an hourly job removes the item and its files **for good**.
+  `purgeAt` says when.
+- Bulk calls are all-or-nothing (404/403 if any item isn't yours; admins may act on any). `updated` counts only items
+  that changed.
+- Items still `UPLOADING` or `IMPORTING` can't be trashed (400).
+- A trashed file still counts as a duplicate for uploads and scans until it is purged.
+
+---
+
+## Admin media
+
+ADMIN only.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| PUT | `/admin/media/{id}/owner` | `{ ownerId }` | 200 `MediaDetail` |
+| GET | `/admin/media/similar?distance=4` | — | 200 `{ totalGroups, groups: [ { photos: [ … ] } ] }` |
+
+- **Transfer**: the item keeps its tags, so sharing doesn't change; the previous owner loses it unless it is shared
+  with them. Unknown user → 404.
+- **Similar photos**: photos that look alike although their files differ (resized, re-compressed), by a 64-bit
+  difference hash. `distance` is how many bits may differ, 0 (strictest) to 10 (else 400); photos of a different shape
+  are never grouped. At most 100 groups of 50 photos are returned (`totalGroups` counts all), largest picture first.
+  Each photo has `id, originalFilename, title, sizeBytes, mimeType, width, height, takenAt, ownerId, ownerName,
+  thumbUrl`. Videos, trashed items and very plain pictures are left out.
+
+---
+
+## Admin jobs
+
+Background processing, ADMIN only. Jobs of trashed items are left out.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/admin/jobs?status=FAILED&page=0&size=50` | — | 200 `JobPage` (most recently changed first; size 1–200) |
+| POST | `/admin/jobs/{id}/retry` | — | 204 (400 unless it has failed) |
+| POST | `/admin/jobs/retry` | — | 200 `{ updated }` (every failed job) |
+
+A retried job starts over with a full set of attempts and its item goes back to `PROCESSING`. Imports that fail before
+the file is copied don't appear here: see the scan's items.
+
+**`JobPage`**: `{ items, page, size, totalItems, totalPages, counts: { "PENDING": 0, "RUNNING": 0, "FAILED": 2 } }` with
+items `{ id, mediaId, kind (PROCESS | IMPORT), status, attempts, error, originalFilename, ownerName, runAfter,
+updatedAt }`.
 
 ---
 
@@ -417,7 +488,8 @@ zone (`APP_TIME_ZONE`).
 
 Backfill and dedupe. A scan walks a folder or bucket prefix, hashes every photo and video (SHA-256) and classifies
 each file against the library, so new files can be imported and copies found. **Sources are only read, never
-changed or deleted**: IN_LIBRARY and DUPLICATE_IN_SCAN rows are candidates for you to delete at the source.
+changed or deleted**: IN_LIBRARY and DUPLICATE_IN_SCAN rows are candidates for you to delete at the source —
+except IN_LIBRARY rows with `matchedInTrash`, whose library copy will be purged unless it is restored.
 
 | Source | What it reads | How items arrive | How NEW items are imported |
 |---|---|---|---|
@@ -468,7 +540,7 @@ All endpoints are ADMIN only.
 - **Delete**: 400 `"Cancel the scan before deleting it"` while running, 400 `"Wait until this scan's imports have
   finished"` while imports are queued. Deleting a scan never touches the library or the source.
 - **CSV**: columns `path,size_bytes,last_modified,sha256,classification,matched_media_id,matched_path,import_status,
-  imported_media_id,error`; cells starting with `= + - @` are prefixed with `'` so spreadsheets don't run them.
+  imported_media_id,error,matched_in_trash`; cells starting with `= + - @` are prefixed with `'` so spreadsheets don't run them.
 
 **`Scan`**:
 
@@ -493,7 +565,7 @@ walk has counted the files; poll while `RUNNING`.
 {
   "items": [ {
     "id": 91, "path": "2019/sunset copy.jpg", "sizeBytes": 2483112, "lastModified": "2019-08-01T19:30:00Z",
-    "sha256": "9f86…", "classification": "DUPLICATE_IN_SCAN", "matchedMediaId": null,
+    "sha256": "9f86…", "classification": "DUPLICATE_IN_SCAN", "matchedMediaId": null, "matchedInTrash": false,
     "matchedItemId": 88, "matchedPath": "2019/sunset.jpg",
     "importStatus": "NONE", "importedMediaId": null, "error": null
   } ],

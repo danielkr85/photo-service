@@ -53,6 +53,11 @@ public class JavaImageResizer implements ImageResizer {
     }
 
     @Override
+    public BufferedImage open(Path thumbnail) throws Exception {
+        return read(thumbnail);
+    }
+
+    @Override
     public String name() {
         return "Java ImageIO (no libvips: HEIC, WebP and TIFF are not supported)";
     }

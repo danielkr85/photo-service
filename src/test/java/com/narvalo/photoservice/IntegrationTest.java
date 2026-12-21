@@ -12,13 +12,15 @@ import java.lang.annotation.Target;
 /**
  * Full application against Testcontainers PostgreSQL + MinIO. Every integration test uses exactly this so they
  * share one Spring context (and one pair of containers). The background poller is off: tests run queued jobs
- * deterministically with {@code ProcessingWorker.drain()}.
+ * deterministically with {@code ProcessingWorker.drain()}. Folders are per process, so parts of the suite can run in
+ * parallel.
  */
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
 @SpringBootTest(properties = {
         "app.processing.enabled=false",
-        "app.processing.import-root=${java.io.tmpdir}/photo-service-import-test"})
+        "app.processing.work-dir=${user.dir}/target/it-${PID}/work",
+        "app.processing.import-root=${user.dir}/target/it-${PID}/import"})
 @Import(TestcontainersConfiguration.class)
 @ActiveProfiles("local")
 public @interface IntegrationTest {

@@ -17,6 +17,9 @@ public interface ImageResizer {
     /** Pixel size of the stored image, before any EXIF rotation. */
     Dimensions dimensions(Path source, String mimeType) throws Exception;
 
+    /** Loads a thumbnail this resizer made, to compute its perceptual hash. */
+    java.awt.image.BufferedImage open(Path thumbnail) throws Exception;
+
     /** Name for logs. */
     String name();
 

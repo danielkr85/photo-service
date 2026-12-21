@@ -10,7 +10,9 @@ import com.narvalo.photoservice.exception.DuplicateResourceException;
 import com.narvalo.photoservice.exception.ResourceNotFoundException;
 import com.narvalo.photoservice.mapper.UserMapper;
 import com.narvalo.photoservice.repository.GroupRepository;
+import com.narvalo.photoservice.repository.MediaRepository;
 import com.narvalo.photoservice.repository.RefreshTokenRepository;
+import com.narvalo.photoservice.repository.ScanRepository;
 import com.narvalo.photoservice.repository.UserRepository;
 import com.narvalo.photoservice.security.CurrentUser;
 import com.narvalo.photoservice.service.UserService;
@@ -37,6 +39,8 @@ public class UserServiceImpl implements UserService {
     private final UserRepository userRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final GroupRepository groupRepository;
+    private final MediaRepository mediaRepository;
+    private final ScanRepository scanRepository;
     private final PasswordEncoder passwordEncoder;
     private final CurrentUser currentUser;
     private final Clock clock;
@@ -120,9 +124,16 @@ public class UserServiceImpl implements UserService {
             throw new IllegalArgumentException("You cannot delete yourself");
         }
         User user = findUser(id);
+        if (mediaRepository.existsByOwnerId(id)) {
+            throw new DuplicateResourceException("This user still owns photos or videos (the trash included). "
+                    + "Transfer them to someone else first, or disable the user instead");
+        }
+        if (scanRepository.existsByTargetOwnerId(id)) {
+            throw new DuplicateResourceException("Scans still import for this user. Delete those scans first, "
+                    + "or disable the user instead");
+        }
         refreshTokenRepository.deleteAllForUser(id);
         groupRepository.deleteMembershipsOfUser(id);
-        // Media the user owns is not deleted: the FK makes this fail with 409 until it is transferred or removed
         userRepository.delete(user);
         log.info("User {} deleted by admin {}", id, currentUser.id());
     }

@@ -33,7 +33,7 @@ public class VipsImageResizer implements ImageResizer {
         if (!result.ok() || !Files.exists(output)) {
             String message = result.output().isBlank() ? "vipsthumbnail failed" : result.summary();
             if (message.contains("is not a known file format") || message.contains("unsupported")) {
-                throw new UnsupportedMediaException("This file format can't be read: " + message);
+                throw unreadable(source, message);
             }
             throw new IOException(message);
         }
@@ -46,6 +46,20 @@ public class VipsImageResizer implements ImageResizer {
         return new Dimensions(header(source, "width"), header(source, "height"));
     }
 
+    /** Thumbnails are WebP, which ImageIO can't read: go through a small PNG. */
+    @Override
+    public java.awt.image.BufferedImage open(Path thumbnail) throws Exception {
+        Path png = thumbnail.resolveSibling("open-" + thumbnail.getFileName() + ".png");
+        ExternalCommand.Result result = ExternalCommand.run(List.of("vipsthumbnail", thumbnail.toString(),
+                "--size", "256x256>", "-o", png.toString()), TIMEOUT);
+        java.awt.image.BufferedImage image = result.ok() && Files.exists(png)
+                ? javax.imageio.ImageIO.read(png.toFile()) : null;
+        if (image == null) {
+            throw new IOException("Could not open " + thumbnail.getFileName() + ": " + result.summary());
+        }
+        return image;
+    }
+
     @Override
     public String name() {
         return "libvips";
@@ -55,9 +69,25 @@ public class VipsImageResizer implements ImageResizer {
         ExternalCommand.Result result = ExternalCommand.run(List.of("vipsheader", "-f", field, file.toString()),
                 Duration.ofSeconds(30));
         if (!result.ok()) {
-            throw new UnsupportedMediaException("This file format can't be read: " + result.summary());
+            throw unreadable(file, result.summary());
         }
-        return Integer.parseInt(result.output().strip());
+        return number(result.output());
+    }
+
+    /** The value is on its own line, but slightly damaged files that vips can still read add warnings around it. */
+    static int number(String output) {
+        return output.lines()
+                .map(String::strip)
+                .filter(line -> line.matches("\\d+"))
+                .mapToInt(Integer::parseInt)
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("Unexpected vipsheader output: " + output));
+    }
+
+    /** vips' own words help only whoever reads the log. */
+    private static UnsupportedMediaException unreadable(Path file, String details) {
+        log.warn("libvips can't read {}: {}", file.getFileName(), details);
+        return new UnsupportedMediaException("This file is damaged, or its format can't be read");
     }
 
 }

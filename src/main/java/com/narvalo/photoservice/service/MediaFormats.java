@@ -15,7 +15,18 @@ public final class MediaFormats {
     public record Format(String mimeType, String extension, MediaType type) { }
 
     public static final String UNSUPPORTED_MESSAGE = "Unsupported file type: photos must be JPEG, PNG, GIF, WebP, "
-            + "HEIC, TIFF or BMP; videos MP4, MOV, M4V, 3GP, AVI, MKV or WebM";
+            + "HEIC, TIFF, BMP or camera RAW; videos MP4, MOV, M4V, 3GP, AVI, MKV or WebM";
+
+    /** Camera RAW: browsers report these as TIFF, something vendor-specific or nothing, so the extension decides. */
+    private static final Map<String, Format> RAW = Map.ofEntries(
+            Map.entry("dng", new Format("image/x-adobe-dng", "dng", MediaType.PHOTO)),
+            Map.entry("cr2", new Format("image/x-canon-cr2", "cr2", MediaType.PHOTO)),
+            Map.entry("cr3", new Format("image/x-canon-cr3", "cr3", MediaType.PHOTO)),
+            Map.entry("nef", new Format("image/x-nikon-nef", "nef", MediaType.PHOTO)),
+            Map.entry("arw", new Format("image/x-sony-arw", "arw", MediaType.PHOTO)),
+            Map.entry("raf", new Format("image/x-fuji-raf", "raf", MediaType.PHOTO)),
+            Map.entry("orf", new Format("image/x-olympus-orf", "orf", MediaType.PHOTO)),
+            Map.entry("rw2", new Format("image/x-panasonic-rw2", "rw2", MediaType.PHOTO)));
 
     private static final Map<String, Format> BY_EXTENSION = Map.ofEntries(
             Map.entry("jpg", new Format("image/jpeg", "jpg", MediaType.PHOTO)),
@@ -56,14 +67,22 @@ public final class MediaFormats {
 
     private MediaFormats() {}
 
-    /** The format of an upload, from its MIME type or else its file extension. */
+    /** Shown through the preview embedded in the file (see {@code RawPreview}). */
+    public static boolean isRaw(String mimeType) {
+        return RAW.values().stream().anyMatch(format -> format.mimeType().equals(mimeType));
+    }
+
+    /** The format of an upload: RAW by its file extension, others by MIME type or else extension. */
     public static Optional<Format> detect(String mimeType, String filename) {
+        int dot = filename.lastIndexOf('.');
+        String extension = dot >= 0 ? filename.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+        if (RAW.containsKey(extension)) {
+            return Optional.of(RAW.get(extension));
+        }
         Format byMime = BY_MIME.get(mimeType == null ? "" : mimeType.strip().toLowerCase(Locale.ROOT));
         if (byMime != null) {
             return Optional.of(byMime);
         }
-        int dot = filename.lastIndexOf('.');
-        String extension = dot >= 0 ? filename.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
         return Optional.ofNullable(BY_EXTENSION.get(extension));
     }
 }

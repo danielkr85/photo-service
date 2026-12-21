@@ -1,5 +1,7 @@
 package com.narvalo.photoservice.processing;
 
+import com.narvalo.photoservice.dto.response.JobDto;
+import com.narvalo.photoservice.dto.response.JobPageDto;
 import com.narvalo.photoservice.entity.DerivativeKind;
 import com.narvalo.photoservice.entity.ImportStatus;
 import com.narvalo.photoservice.entity.JobKind;
@@ -13,6 +15,7 @@ import com.narvalo.photoservice.entity.Scan;
 import com.narvalo.photoservice.entity.ScanItem;
 import com.narvalo.photoservice.entity.ScanSource;
 import com.narvalo.photoservice.entity.TakenAtSource;
+import com.narvalo.photoservice.exception.ResourceNotFoundException;
 import com.narvalo.photoservice.repository.MediaDerivativeRepository;
 import com.narvalo.photoservice.repository.MediaRepository;
 import com.narvalo.photoservice.repository.ProcessingJobRepository;
@@ -20,6 +23,8 @@ import com.narvalo.photoservice.repository.ScanItemRepository;
 import com.narvalo.photoservice.repository.ScanRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,7 +32,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -199,6 +206,53 @@ public class JobService {
         return Optional.empty();
     }
 
+    public JobPageDto overview(JobStatus status, int page, int size) {
+        if (page < 0 || size < 1 || size > 200) {
+            throw new IllegalArgumentException("Page must be 0 or more and size between 1 and 200");
+        }
+        Page<JobDto> jobs = jobRepository.findOverview(status, PageRequest.of(page, size));
+        Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
+        for (JobStatus s : List.of(JobStatus.PENDING, JobStatus.RUNNING, JobStatus.FAILED)) {
+            counts.put(s, 0L);
+        }
+        jobRepository.countUnfinished().forEach(row -> counts.put((JobStatus) row[0], (Long) row[1]));
+        return new JobPageDto(jobs.getContent(), page, size, jobs.getTotalElements(), jobs.getTotalPages(), counts);
+    }
+
+    /** Admin: gives a failed job a fresh set of attempts, starting now. */
+    @Transactional
+    public void retry(long jobId) {
+        ProcessingJob job = jobRepository.findById(jobId)
+                .orElseThrow(() -> new ResourceNotFoundException("Job not found with ID: " + jobId));
+        if (job.getStatus() != JobStatus.FAILED) {
+            throw new IllegalStateException("Only failed jobs can be retried");
+        }
+        requeue(job);
+        log.info("Job {} queued again by an admin", jobId);
+    }
+
+    /** @return how many failed jobs were queued again */
+    @Transactional
+    public int retryAll() {
+        List<ProcessingJob> failed = jobRepository.findFailed();
+        failed.forEach(this::requeue);
+        log.info("{} failed jobs queued again by an admin", failed.size());
+        return failed.size();
+    }
+
+    private void requeue(ProcessingJob job) {
+        Instant now = now();
+        job.setStatus(JobStatus.PENDING);
+        job.setAttempts(0);
+        job.setRunAfter(now);
+        job.setUpdatedAt(now);
+        mediaRepository.findById(job.getMediaId()).ifPresent(media -> {
+            media.setStatus(MediaStatus.PROCESSING);
+            media.setProcessingError(null);
+            media.setUpdatedAt(now);
+        });
+    }
+
     private void markImported(UUID mediaId, String error) {
         scanItemRepository.findByImportedMediaIdAndImportStatus(mediaId, ImportStatus.QUEUED).forEach(item -> {
             item.setImportStatus(ImportStatus.IMPORTED);
@@ -233,6 +287,7 @@ public class JobService {
         media.setLongitude(f.longitude());
         media.setVideoCodec(f.videoCodec());
         media.setAudioCodec(f.audioCodec());
+        media.setDhash(f.dhash());
     }
 
     private Instant now() {

@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 public class MaintenanceScheduler {
 
     private final UploadService uploadService;
+    private final TrashPurger trashPurger;
     private final ProcessingProperties properties;
 
     @Scheduled(initialDelayString = "PT5M", fixedDelayString = "PT1H")
@@ -24,6 +25,18 @@ public class MaintenanceScheduler {
             uploadService.cleanupStaleUploads();
         } catch (RuntimeException e) {
             log.warn("Abandoned-upload cleanup failed: {}", e.getMessage());
+        }
+    }
+
+    @Scheduled(initialDelayString = "PT10M", fixedDelayString = "PT1H")
+    public void purgeTrash() {
+        if (!properties.enabled()) {
+            return;
+        }
+        try {
+            trashPurger.purgeExpired();
+        } catch (RuntimeException e) {
+            log.warn("Trash purge failed: {}", e.getMessage());
         }
     }
 }

@@ -33,6 +33,15 @@ public class MediaAccessGuard {
                 .orElseThrow(() -> new ResourceNotFoundException("Media not found with ID: " + id));
     }
 
+    /** Trashing and restoring: the owner, or an admin. */
+    public Media requireOwnerOrAdmin(UUID id) {
+        Media media = requireVisible(id);
+        if (!currentUser.isAdmin() && !media.getOwner().getId().equals(currentUser.id())) {
+            throw new ForbiddenException("Only the owner or an admin can do this");
+        }
+        return media;
+    }
+
     /** Owner only, admins included: tags and metadata belong to the owner. */
     public Media requireOwner(UUID id) {
         Media media = requireVisible(id);

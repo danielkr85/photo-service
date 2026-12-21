@@ -21,6 +21,7 @@ import java.time.ZoneId;
  * @param ffmpeg       ffmpeg executable (name on the PATH or full path)
  * @param ffprobe      ffprobe executable
  * @param importRoot   the only folder server-side scans may read (mounted read-only at /import in the container)
+ * @param trashRetention how long items stay in the trash before they are removed for good
  */
 @ConfigurationProperties(prefix = "app.processing")
 public record ProcessingProperties(
@@ -35,7 +36,8 @@ public record ProcessingProperties(
         int previewSize,
         String ffmpeg,
         String ffprobe,
-        Path importRoot) {
+        Path importRoot,
+        Duration trashRetention) {
 
     public ProcessingProperties {
         workers = workers > 0 ? workers : 2;
@@ -49,5 +51,6 @@ public record ProcessingProperties(
         ffmpeg = ffmpeg != null && !ffmpeg.isBlank() ? ffmpeg : "ffmpeg";
         ffprobe = ffprobe != null && !ffprobe.isBlank() ? ffprobe : "ffprobe";
         importRoot = importRoot != null ? importRoot : Path.of("/import");
+        trashRetention = trashRetention != null ? trashRetention : Duration.ofDays(30);
     }
 }

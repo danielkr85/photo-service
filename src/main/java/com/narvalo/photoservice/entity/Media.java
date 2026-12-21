@@ -116,6 +116,14 @@ public class Media {
     @Column(name = "processing_error")
     private String processingError;
 
+    /** When the item was moved to the trash; null while it is in the library. */
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
+
+    /** Difference hash of the thumbnail (see {@code PerceptualHash}); null for videos and very plain pictures. */
+    @Column(name = "dhash")
+    private Long dhash;
+
     @ManyToMany
     @JoinTable(name = "media_tags",
             joinColumns = @JoinColumn(name = "media_id"),

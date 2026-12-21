@@ -6,19 +6,26 @@ import com.narvalo.photoservice.dto.request.MediaTagsRequestDto;
 import com.narvalo.photoservice.dto.request.MediaUpdateRequestDto;
 import com.narvalo.photoservice.dto.response.BulkTagsResponseDto;
 import com.narvalo.photoservice.dto.response.MediaDetailDto;
+import com.narvalo.photoservice.dto.response.MediaFacetsDto;
 import com.narvalo.photoservice.dto.response.MediaPageDto;
 import com.narvalo.photoservice.dto.response.MediaSummaryDto;
+import com.narvalo.photoservice.dto.response.TimelineMonthDto;
 import com.narvalo.photoservice.entity.DerivativeKind;
 import com.narvalo.photoservice.entity.Media;
 import com.narvalo.photoservice.entity.MediaDerivative;
+import com.narvalo.photoservice.entity.MediaStatus;
+import com.narvalo.photoservice.entity.MediaType;
 import com.narvalo.photoservice.entity.Tag;
 import com.narvalo.photoservice.entity.TakenAtSource;
+import com.narvalo.photoservice.entity.User;
 import com.narvalo.photoservice.exception.ResourceNotFoundException;
 import com.narvalo.photoservice.mapper.MediaMapper;
 import com.narvalo.photoservice.processing.ProcessingProperties;
 import com.narvalo.photoservice.repository.MediaDerivativeRepository;
 import com.narvalo.photoservice.repository.MediaRepository;
+import com.narvalo.photoservice.repository.MediaStatistics;
 import com.narvalo.photoservice.repository.TagRepository;
+import com.narvalo.photoservice.repository.UserRepository;
 import com.narvalo.photoservice.security.CurrentUser;
 import com.narvalo.photoservice.security.MediaAccessGuard;
 import com.narvalo.photoservice.service.MediaService;
@@ -56,11 +63,14 @@ import static com.narvalo.photoservice.repository.MediaSpecifications.*;
 public class MediaServiceImpl implements MediaService {
 
     static final int MAX_PAGE_SIZE = 100;
+    private static final UUID LOWEST_ID = new UUID(0, 0);
     private static final Sort NEWEST_FIRST = Sort.by(Sort.Order.desc("takenAt"), Sort.Order.desc("id"));
 
     private final MediaRepository mediaRepository;
     private final MediaDerivativeRepository derivativeRepository;
+    private final MediaStatistics statistics;
     private final TagRepository tagRepository;
+    private final UserRepository userRepository;
     private final MediaAccessGuard guard;
     private final ObjectStorage storage;
     private final CurrentUser currentUser;
@@ -73,7 +83,7 @@ public class MediaServiceImpl implements MediaService {
             throw new IllegalArgumentException("Page size must be between 1 and " + MAX_PAGE_SIZE);
         }
         long userId = currentUser.id();
-        Specification<Media> spec = visibleTo(userId, currentUser.isAdmin()).and(uploaded()).and(filters(query, userId));
+        Specification<Media> spec = listed(query);
         if (StringUtils.hasText(query.cursor())) {
             Cursor cursor = Cursor.decode(query.cursor());
             spec = spec.and(after(cursor.takenAt(), cursor.id()));
@@ -84,7 +94,8 @@ public class MediaServiceImpl implements MediaService {
 
         Map<UUID, MediaDerivative> thumbs = derivatives(page.stream().map(Media::getId).toList(), DerivativeKind.THUMB);
         List<MediaSummaryDto> items = page.stream()
-                .map(m -> MediaMapper.toSummary(m, userId, presign(thumbs.get(m.getId()))))
+                .map(m -> MediaMapper.toSummary(m, userId, presign(thumbs.get(m.getId())),
+                        processingProperties.trashRetention()))
                 .toList();
         Media last = page.isEmpty() ? null : page.getLast();
         return new MediaPageDto(items, more ? new Cursor(last.getTakenAt(), last.getId()).encode() : null);
@@ -99,7 +110,7 @@ public class MediaServiceImpl implements MediaService {
     @Override
     @Transactional
     public MediaDetailDto updateMedia(UUID id, MediaUpdateRequestDto request) {
-        Media media = guard.requireOwner(id);
+        Media media = requireEditable(id);
         media.setTitle(blankToNull(request.title()));
         media.setDescription(blankToNull(request.description()));
         if (request.takenAt() != null && !request.takenAt().equals(media.getTakenAt())) {
@@ -114,7 +125,7 @@ public class MediaServiceImpl implements MediaService {
     @Override
     @Transactional
     public MediaDetailDto setTags(UUID id, MediaTagsRequestDto request) {
-        Media media = guard.requireOwner(id);
+        Media media = requireEditable(id);
         Set<Tag> tags = new HashSet<>(loadTags(request.tagIds()).values());
         media.getTags().retainAll(tags);
         media.getTags().addAll(tags);
@@ -135,7 +146,7 @@ public class MediaServiceImpl implements MediaService {
         Map<Long, Tag> add = loadTags(request.addOrEmpty());
         Set<Long> remove = request.removeOrEmpty();
         loadTags(remove); // unknown ids are an error here too
-        List<Media> items = request.mediaIds().stream().map(guard::requireOwner).toList();
+        List<Media> items = request.mediaIds().stream().map(this::requireEditable).toList();
         Instant now = now();
         for (Media media : items) {
             media.getTags().removeIf(tag -> remove.contains(tag.getId()));
@@ -146,6 +157,92 @@ public class MediaServiceImpl implements MediaService {
         return new BulkTagsResponseDto(items.size());
     }
 
+    @Override
+    public List<TimelineMonthDto> timeline(MediaQuery query) {
+        ZoneId zone = processingProperties.defaultZone();
+        // The cursor points just before the first instant of the next month, so the month's newest item comes first.
+        return statistics.countByMonth(listed(query), zone).stream()
+                .map(m -> new TimelineMonthDto(m.month().toString(), m.count(), new Cursor(
+                        m.month().plusMonths(1).atDay(1).atStartOfDay(zone).toInstant(), LOWEST_ID).encode()))
+                .toList();
+    }
+
+    @Override
+    public MediaFacetsDto facets() {
+        return new MediaFacetsDto(statistics.cameras(
+                visibleTo(currentUser.id(), currentUser.isAdmin()).and(uploaded()).and(inTrash(false))));
+    }
+
+    @Override
+    @Transactional
+    public int trash(Set<UUID> ids) {
+        List<Media> items = ids.stream().map(guard::requireOwnerOrAdmin).toList();
+        Instant now = now();
+        int moved = 0;
+        for (Media media : items) {
+            if (media.getStatus() == MediaStatus.UPLOADING || media.getStatus() == MediaStatus.IMPORTING) {
+                throw new IllegalStateException("An item can't be deleted before its file has arrived");
+            }
+            if (media.getDeletedAt() == null) {
+                media.setDeletedAt(now);
+                media.setUpdatedAt(now);
+                moved++;
+            }
+        }
+        log.info("{} items moved to the trash by user {}", moved, currentUser.id());
+        return moved;
+    }
+
+    @Override
+    @Transactional
+    public int restore(Set<UUID> ids) {
+        List<Media> items = ids.stream().map(guard::requireOwnerOrAdmin).toList();
+        Instant now = now();
+        int restored = 0;
+        for (Media media : items) {
+            if (media.getDeletedAt() != null) {
+                media.setDeletedAt(null);
+                media.setUpdatedAt(now);
+                restored++;
+            }
+        }
+        log.info("{} items restored from the trash by user {}", restored, currentUser.id());
+        return restored;
+    }
+
+    @Override
+    @Transactional
+    public MediaDetailDto transferOwnership(UUID id, Long ownerId) {
+        Media media = guard.requireVisible(id);
+        if (media.getStatus() == MediaStatus.UPLOADING) {
+            throw new IllegalStateException("This item is still being uploaded");
+        }
+        User owner = userRepository.findById(ownerId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + ownerId));
+        log.info("Media {} transferred from user {} to {} by admin {}", id, media.getOwner().getId(), ownerId,
+                currentUser.id());
+        media.setOwner(owner);
+        media.setUpdatedAt(now());
+        mediaRepository.flush();
+        return detail(id);
+    }
+
+    /** Owner only, and not in the trash. */
+    private Media requireEditable(UUID id) {
+        Media media = guard.requireOwner(id);
+        if (media.getDeletedAt() != null) {
+            throw new IllegalStateException("This item is in the trash; restore it first");
+        }
+        return media;
+    }
+
+    /** Everything a listing with these filters may contain: the access rule plus the filters. */
+    private Specification<Media> listed(MediaQuery query) {
+        long userId = currentUser.id();
+        return visibleTo(userId, currentUser.isAdmin()).and(uploaded()).and(inTrash(query.trash()))
+                .and(filters(query, userId));
+    }
+
     private MediaDetailDto detail(UUID id) {
         Media media = mediaRepository.findWithOwnerAndTagsById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Media not found with ID: " + id));
@@ -154,14 +251,14 @@ public class MediaServiceImpl implements MediaService {
         PresignedUrl original = storage.presignGet(media.getOriginalKey(), media.getOriginalFilename());
         // Videos play from the H.264 copy when one was made, otherwise from the original itself (inline).
         PresignedUrl playback = null;
-        if (media.getType() == com.narvalo.photoservice.entity.MediaType.VIDEO
-                && media.getStatus() == com.narvalo.photoservice.entity.MediaStatus.READY) {
+        if (media.getType() == MediaType.VIDEO
+                && media.getStatus() == MediaStatus.READY) {
             playback = derivatives.containsKey(DerivativeKind.PLAYBACK)
                     ? presign(derivatives.get(DerivativeKind.PLAYBACK))
                     : storage.presignGet(media.getOriginalKey(), null);
         }
-        return MediaMapper.toDetail(media, currentUser.id(), presign(derivatives.get(DerivativeKind.THUMB)),
-                presign(derivatives.get(DerivativeKind.PREVIEW)), original, playback);
+        return MediaMapper.toDetail(media, currentUser.id(), currentUser.isAdmin(),
+                processingProperties.trashRetention(), presign(derivatives.get(DerivativeKind.THUMB)), presign(derivatives.get(DerivativeKind.PREVIEW)), original, playback);
     }
 
     private Specification<Media> filters(MediaQuery query, long userId) {
@@ -196,6 +293,12 @@ public class MediaServiceImpl implements MediaService {
         }
         if (StringUtils.hasText(query.q())) {
             spec = spec.and(matches(query.q()));
+        }
+        if (StringUtils.hasText(query.camera())) {
+            spec = spec.and(takenWith(query.camera()));
+        }
+        if (query.hasLocation()) {
+            spec = spec.and(hasLocation());
         }
         return spec;
     }

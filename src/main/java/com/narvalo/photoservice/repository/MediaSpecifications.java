@@ -30,7 +30,8 @@ public final class MediaSpecifications {
      * <ul>
      *   <li>owners see all their own items, unfinished uploads included;</li>
      *   <li>admins also see everyone else's items once uploaded (processing, ready or failed);</li>
-     *   <li>everyone else sees READY items carrying at least one tag granted to a group they belong to.</li>
+     *   <li>everyone else sees READY items carrying at least one tag granted to a group they belong to, unless the
+     *       item is in the trash.</li>
      * </ul>
      */
     public static Specification<Media> visibleTo(long userId, boolean admin) {
@@ -46,7 +47,8 @@ public final class MediaSpecifications {
             Join<UserGroup, User> member = group.join("members");
             granted.select(cb.literal(1))
                     .where(cb.equal(m.get("id"), root.get("id")), cb.equal(member.get("id"), userId));
-            return cb.or(mine, cb.and(cb.equal(root.get("status"), MediaStatus.READY), cb.exists(granted)));
+            return cb.or(mine, cb.and(cb.equal(root.get("status"), MediaStatus.READY),
+                    cb.isNull(root.get("deletedAt")), cb.exists(granted)));
         };
     }
 
@@ -57,6 +59,19 @@ public final class MediaSpecifications {
     /** The library never lists unfinished uploads, not even to their owner. */
     public static Specification<Media> uploaded() {
         return (root, query, cb) -> cb.notEqual(root.get("status"), MediaStatus.UPLOADING);
+    }
+
+    /** Either only the trash or only the library proper; the two are never listed together. */
+    public static Specification<Media> inTrash(boolean trashed) {
+        return (root, query, cb) -> trashed ? cb.isNotNull(root.get("deletedAt")) : cb.isNull(root.get("deletedAt"));
+    }
+
+    public static Specification<Media> takenWith(String cameraModel) {
+        return (root, query, cb) -> cb.equal(root.get("cameraModel"), cameraModel);
+    }
+
+    public static Specification<Media> hasLocation() {
+        return (root, query, cb) -> cb.isNotNull(root.get("latitude"));
     }
 
     public static Specification<Media> ownedBy(long userId) {

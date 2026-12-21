@@ -55,6 +55,12 @@ class UserServiceImplTest {
     private GroupRepository groupRepository;
 
     @Mock
+    private com.narvalo.photoservice.repository.MediaRepository mediaRepository;
+
+    @Mock
+    private com.narvalo.photoservice.repository.ScanRepository scanRepository;
+
+    @Mock
     private CurrentUser currentUser;
 
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder(4);
@@ -65,7 +71,7 @@ class UserServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        userService = new UserServiceImpl(userRepository, refreshTokenRepository, groupRepository,
+        userService = new UserServiceImpl(userRepository, refreshTokenRepository, groupRepository, mediaRepository, scanRepository,
                 passwordEncoder, currentUser,
                 Clock.fixed(NOW, ZoneOffset.UTC));
         user = User.builder()
@@ -200,6 +206,17 @@ class UserServiceImplTest {
         verify(refreshTokenRepository).deleteAllForUser(USER_ID);
         verify(groupRepository).deleteMembershipsOfUser(USER_ID);
         verify(userRepository).delete(user);
+    }
+
+    @Test
+    void deleteUser_stillOwningMedia_saysSo() {
+        when(currentUser.id()).thenReturn(ADMIN_ID);
+        when(userRepository.findById(USER_ID)).thenReturn(Optional.of(user));
+        when(mediaRepository.existsByOwnerId(USER_ID)).thenReturn(true);
+
+        assertThrows(com.narvalo.photoservice.exception.DuplicateResourceException.class,
+                () -> userService.deleteUser(USER_ID));
+        verify(userRepository, never()).delete(any());
     }
 
     @Test

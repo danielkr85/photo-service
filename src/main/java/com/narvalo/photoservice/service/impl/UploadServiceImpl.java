@@ -77,8 +77,10 @@ public class UploadServiceImpl implements UploadService {
                 discard(existing);
                 mediaRepository.flush();
             } else {
-                throw new DuplicateMediaException("This file is already in the library",
-                        guard.canSee(existing.getId()) ? existing.getId() : null);
+                boolean visible = guard.canSee(existing.getId());
+                throw new DuplicateMediaException(visible && existing.getDeletedAt() != null
+                        ? "This file is in the trash; restore it instead of uploading it again"
+                        : "This file is already in the library", visible ? existing.getId() : null);
             }
         }
 

@@ -25,8 +25,8 @@ entity/ exception/ mapper/ repository/ security/ service/`, plus `storage/` (S3 
 ## Domain (so far)
 - **User**: copied from finances (email lower-cased + unique, BCrypt `passwordHash` nullable for Google-only users,
   `googleSubject`, `role` USER/ADMIN, `enabled`). No public sign-up; bootstrap admin from `APP_ADMIN_EMAIL` /
-  `APP_ADMIN_PASSWORD`. Deleting a user removes their refresh tokens and group memberships; it will fail with 409
-  while they own media.
+  `APP_ADMIN_PASSWORD`. Deleting a user removes their refresh tokens and group memberships; 409 while they own
+  media (trash included) or are a scan's target owner.
 - **UserGroup** (`user_groups`; "groups" is an SQL keyword): name unique case-insensitively (service check → 409
   plus a unique index on `lower(name)`), optional description, `members` many-to-many via `user_group_members`.
   Admin-only CRUD at `/api/v1/admin/groups`; members are replaced as a whole (`PUT /{id}/members {userIds}`).
@@ -40,6 +40,17 @@ entity/ exception/ mapper/ repository/ security/ service/`, plus `storage/` (S3 
   title/description, tags (`media_tags`). Derivatives (`media_derivatives`: THUMB 512 px, PREVIEW 2048 px, PLAYBACK
   H.264 MP4 for videos browsers can't play) at `derivatives/{id}/{kind}.{webp|jpg|mp4}`. Media timestamps are `Instant`s truncated to microseconds, set from
   `Clock` (no JPA auditing).
+- **Trash**: `media.deleted_at`. `inTrash(false)` is part of every listing; grants don't apply to trashed items.
+  Owner or admin trashes and restores (`guard.requireOwnerOrAdmin`); editing needs a restore first. `TrashPurger`
+  (hourly) removes items after `app.processing.trash-retention`: S3 objects first, then the row, under a row lock.
+  A trashed file still blocks duplicates (unique `sha256`); scans flag such matches with `matchedInTrash` so nobody
+  deletes the last copy.
+- **Timeline / facets**: `MediaStatistics` (Criteria aggregates over the same `Specification` as the listing). Each
+  month carries a normal paging cursor.
+- **Similar photos**: `PerceptualHash` (dHash of the thumbnail, stored in `media.dhash`) compared pairwise in memory by
+  `SimilarPhotoServiceImpl`; null for videos and plain pictures.
+- **RAW** (`MediaFormats.isRaw`): shown through the largest embedded JPEG (`RawPreview` scans for JPEG markers), always
+  resized with `JavaImageResizer` so the RAW file's orientation is applied.
 - **Uploads**: `POST /uploads` → presigned multipart part URLs (16 MiB parts) → browser PUTs to S3 →
   `/complete` → `processing_jobs` row. Stale `UPLOADING` rows are removed after 24 h (`MaintenanceScheduler`).
 - **Processing**: `ProcessingWorker` polls and claims jobs with `UPDATE … FOR UPDATE SKIP LOCKED … RETURNING`
@@ -93,7 +104,7 @@ entity/ exception/ mapper/ repository/ security/ service/`, plus `storage/` (S3 
   default AWS chain), `APP_S3_ENDPOINT`/`APP_S3_PUBLIC_ENDPOINT`/`APP_S3_PATH_STYLE` (S3-compatible stores),
   `APP_S3_PRESIGN_TTL` (default 1h), `APP_S3_CREATE_BUCKET`; processing: `APP_PROCESSING_ENABLED`,
   `APP_PROCESSING_WORKERS`, `APP_PROCESSING_WORK_DIR`, `APP_TIME_ZONE` (zone for EXIF times without offset),
-  `APP_FFMPEG`/`APP_FFPROBE` (default: on the PATH), `APP_IMPORT_ROOT` (default `/import`; set a local folder to
+  `APP_TRASH_RETENTION` (default `30d`), `APP_FFMPEG`/`APP_FFPROBE` (default: on the PATH), `APP_IMPORT_ROOT` (default `/import`; set a local folder to
   try server scans on Windows).
 - `postgres` profile also uses the photo-database dev **MinIO** (`localhost:9000`, bucket `photos` created on
   startup, `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`).
@@ -104,7 +115,7 @@ entity/ exception/ mapper/ repository/ security/ service/`, plus `storage/` (S3 
 - JUnit 5 + Mockito unit tests (`@ExtendWith(MockitoExtension.class)`); controller/error-format tests with
   standalone MockMvc + `GlobalExceptionHandler`.
 - Integration tests: annotate with `@IntegrationTest` (one shared context: PostgreSQL + MinIO containers, poller
-  off, import root `${java.io.tmpdir}/photo-service-import-test`) + MockMvc with `springSecurity()`. Run queued
+  off, work and import folders in `target/it-<pid>`) + MockMvc with `springSecurity()`. Run queued
   jobs with `ProcessingWorker.drain()`; wait for scan walks with `ScanWalker.await(id)`. Video tests make clips
   with `TestVideos` (ffmpeg) and are skipped where ffmpeg isn't installed. Uploads in tests do
   what the browser does: PUT to the presigned URL with `java.net.http.HttpClient`.
@@ -119,5 +130,10 @@ entity/ exception/ mapper/ repository/ security/ service/`, plus `storage/` (S3 
 
 ## Build & Validation
 - After any change: `./mvnw.cmd compile -q` and `./mvnw.cmd test -q` (all green).
+- `GoogleLoginIntegrationTest` needs its own Spring context, so its own containers; podman on Windows often refuses the
+  second set in one JVM ("Could not start container"). If only those 4 tests fail, run them alone with `-Dtest=`.
+- The suite can run as two processes at once, after `./mvnw.cmd -q test-compile`: `./mvnw.cmd dependency:properties
+  jacoco:prepare-agent surefire:test -Djacoco.destFile=target/jacocoA.exec -DtempDir=surefireA -Dtest='<patterns>'`
+  (plain `surefire:test` fails: the pom's `argLine` needs the first two goals).
 - Keep `API_DOCUMENTATION.md` in sync with every endpoint, DTO field, rule and error change.
 - Windows (PowerShell + Git Bash); Python is not installed: use Node, sed or PowerShell for scripting.

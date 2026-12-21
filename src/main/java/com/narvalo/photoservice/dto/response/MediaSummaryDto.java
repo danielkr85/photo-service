@@ -8,7 +8,8 @@ import java.util.UUID;
 
 /**
  * A library grid cell. {@code thumbUrl} is a presigned GET URL (null until processed); {@code width}/{@code height}
- * are the upright dimensions, for laying out the grid before thumbnails load.
+ * are the upright dimensions, for laying out the grid before thumbnails load. {@code purgeAt} is set on trashed items:
+ * when they are removed for good.
  */
 public record MediaSummaryDto(
         UUID id,
@@ -21,5 +22,6 @@ public record MediaSummaryDto(
         String title,
         Long ownerId,
         boolean mine,
-        String thumbUrl) {
+        String thumbUrl,
+        Instant purgeAt) {
 }

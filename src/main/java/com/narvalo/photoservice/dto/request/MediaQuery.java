@@ -14,6 +14,9 @@ import java.util.List;
  * @param owner    {@code me}, {@code others}, or a user id
  * @param untagged only items with no tags at all (private ones)
  * @param q        text in title, description or file name
+ * @param camera   exact camera model
+ * @param hasLocation only items with GPS coordinates
+ * @param trash    list the trash instead of the library: the caller's own trashed items (admins: everyone's)
  */
 public record MediaQuery(
         String cursor,
@@ -25,5 +28,8 @@ public record MediaQuery(
         String tagMode,
         String owner,
         boolean untagged,
-        String q) {
+        String q,
+        String camera,
+        boolean hasLocation,
+        boolean trash) {
 }

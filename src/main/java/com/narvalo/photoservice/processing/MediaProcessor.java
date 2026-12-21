@@ -5,6 +5,7 @@ import com.narvalo.photoservice.entity.JobKind;
 import com.narvalo.photoservice.entity.MediaStatus;
 import com.narvalo.photoservice.entity.MediaType;
 import com.narvalo.photoservice.entity.ScanSource;
+import com.narvalo.photoservice.service.MediaFormats;
 import com.narvalo.photoservice.storage.ObjectStorage;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -31,6 +32,8 @@ import java.util.stream.Stream;
 @Component
 @RequiredArgsConstructor
 public class MediaProcessor {
+
+    private static final ImageResizer RAW_RESIZER = new JavaImageResizer();
 
     private final JobService jobService;
     private final ObjectStorage storage;
@@ -107,16 +110,34 @@ public class MediaProcessor {
             return;
         }
         PhotoMetadata metadata = MetadataReader.read(original, properties.defaultZone());
-        ImageResizer.Dimensions stored = resizer.dimensions(original, item.mimeType());
+        // RAW files are shown through the JPEG the camera embedded. ImageIO always reads that one, and unlike
+        // vipsthumbnail it applies the orientation we pass (the embedded JPEG often doesn't carry it itself).
+        boolean raw = MediaFormats.isRaw(item.mimeType());
+        Path picture = raw ? RawPreview.extract(original, dir.resolve("embedded.jpg")) : original;
+        String mimeType = raw ? "image/jpeg" : item.mimeType();
+        ImageResizer pictureResizer = raw ? RAW_RESIZER : resizer;
+        ImageResizer.Dimensions stored = pictureResizer.dimensions(picture, mimeType);
         int width = metadata.swapsDimensions() ? stored.height() : stored.width();
         int height = metadata.swapsDimensions() ? stored.width() : stored.height();
 
         List<JobService.GeneratedDerivative> derivatives = new ArrayList<>();
-        derivatives.add(derive(item, original, item.mimeType(), dir, DerivativeKind.THUMB, properties.thumbSize(),
-                metadata.orientation()));
-        derivatives.add(derive(item, original, item.mimeType(), dir, DerivativeKind.PREVIEW,
-                properties.previewSize(), metadata.orientation()));
-        jobService.finish(item.jobId(), item.mediaId(), MediaFacts.photo(metadata, width, height), derivatives);
+        ImageResizer.Resized thumb = pictureResizer.resize(picture, mimeType, dir.resolve("thumb"),
+                properties.thumbSize(), metadata.orientation());
+        derivatives.add(store(item, DerivativeKind.THUMB, thumb));
+        derivatives.add(store(item, DerivativeKind.PREVIEW, pictureResizer.resize(picture, mimeType,
+                dir.resolve("preview"), properties.previewSize(), metadata.orientation())));
+        jobService.finish(item.jobId(), item.mediaId(),
+                MediaFacts.photo(metadata, width, height, hash(pictureResizer, thumb)), derivatives);
+    }
+
+    /** Only used for the near-duplicate report, so a failure here never fails the photo. */
+    private static Long hash(ImageResizer resizer, ImageResizer.Resized thumb) {
+        try {
+            return PerceptualHash.of(resizer.open(thumb.file()));
+        } catch (Exception e) {
+            log.warn("No perceptual hash: {}", e.getMessage());
+            return null;
+        }
     }
 
     private void processVideo(JobService.WorkItem item, Path original, Path dir) throws Exception {
@@ -124,8 +145,10 @@ public class MediaProcessor {
         // ffmpeg applies the rotation itself, so the poster is already upright (orientation 1).
         Path poster = videoTools.poster(original, info, dir);
         List<JobService.GeneratedDerivative> derivatives = new ArrayList<>();
-        derivatives.add(derive(item, poster, "image/jpeg", dir, DerivativeKind.THUMB, properties.thumbSize(), 1));
-        derivatives.add(derive(item, poster, "image/jpeg", dir, DerivativeKind.PREVIEW, properties.previewSize(), 1));
+        derivatives.add(store(item, DerivativeKind.THUMB,
+                resizer.resize(poster, "image/jpeg", dir.resolve("thumb"), properties.thumbSize(), 1)));
+        derivatives.add(store(item, DerivativeKind.PREVIEW,
+                resizer.resize(poster, "image/jpeg", dir.resolve("preview"), properties.previewSize(), 1)));
         if (!info.browserSafe(item.extension())) {
             Path playback = videoTools.playbackCopy(original, info, dir);
             VideoInfo copy = videoTools.probe(playback);
@@ -139,15 +162,14 @@ public class MediaProcessor {
             JobService.GeneratedDerivative preview = derivatives.get(1);
             facts = new MediaFacts(preview.width(), preview.height(), facts.durationMs(), facts.takenAt(),
                     facts.cameraMake(), facts.cameraModel(), null, null, null, null, null, facts.latitude(),
-                    facts.longitude(), facts.videoCodec(), facts.audioCodec());
+                    facts.longitude(), facts.videoCodec(), facts.audioCodec(), null);
         }
         jobService.finish(item.jobId(), item.mediaId(), facts, derivatives);
     }
 
-    private JobService.GeneratedDerivative derive(JobService.WorkItem item, Path source, String mimeType, Path dir,
-            DerivativeKind kind, int maxEdge, int orientation) throws Exception {
+    private JobService.GeneratedDerivative store(JobService.WorkItem item, DerivativeKind kind,
+            ImageResizer.Resized resized) throws IOException {
         String name = kind.name().toLowerCase(Locale.ROOT);
-        ImageResizer.Resized resized = resizer.resize(source, mimeType, dir.resolve(name), maxEdge, orientation);
         String extension = resized.mimeType().equals("image/webp") ? "webp" : "jpg";
         String key = "derivatives/" + item.mediaId() + "/" + name + "." + extension;
         storage.upload(key, resized.file(), resized.mimeType());

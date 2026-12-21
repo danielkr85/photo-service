@@ -11,7 +11,8 @@ import java.util.UUID;
 /**
  * Everything about one item. URLs are presigned GETs valid until {@code urlsExpireAt}; {@code originalUrl} downloads
  * the original under its file name; {@code playbackUrl} (READY videos only) streams a browser-playable version:
- * the H.264 copy if one was made, else the original. {@code canEdit} is true for the owner only.
+ * the H.264 copy if one was made, else the original. {@code canEdit} is true for the owner only (never in
+ * the trash), {@code canTrash} for the owner and admins. {@code purgeAt}: set while the item is in the trash.
  */
 public record MediaDetailDto(
         UUID id,
@@ -20,6 +21,9 @@ public record MediaDetailDto(
         Owner owner,
         boolean mine,
         boolean canEdit,
+        boolean canTrash,
+        Instant deletedAt,
+        Instant purgeAt,
         String originalFilename,
         long sizeBytes,
         String mimeType,
