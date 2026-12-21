@@ -32,6 +32,10 @@ public class ProcessingJob {
     @Column(name = "status", nullable = false)
     private JobStatus status;
 
+    /** Set for IMPORT jobs: the scan item to copy into the bucket. */
+    @Column(name = "scan_item_id")
+    private Long scanItemId;
+
     @Column(name = "attempts", nullable = false)
     private int attempts;
 
@@ -51,8 +55,10 @@ public class ProcessingJob {
     private Instant updatedAt;
 
     @Builder
-    public ProcessingJob(UUID mediaId, JobKind kind, JobStatus status, Instant runAfter, Instant createdAt) {
+    public ProcessingJob(UUID mediaId, JobKind kind, JobStatus status, Instant runAfter, Instant createdAt,
+            Long scanItemId) {
         this.mediaId = mediaId;
+        this.scanItemId = scanItemId;
         this.kind = kind;
         this.status = status;
         this.runAfter = runAfter;

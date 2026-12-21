@@ -19,4 +19,9 @@ public class ProcessingConfig {
         log.info("Image processing with {}", resizer.name());
         return resizer;
     }
+
+    @Bean
+    public VideoTools videoTools(ProcessingProperties properties) {
+        return new VideoTools(properties.ffmpeg(), properties.ffprobe());
+    }
 }

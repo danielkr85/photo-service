@@ -26,7 +26,20 @@ public interface ObjectStorage {
 
     void download(String key, Path target);
 
+    /** Uploads a local file; large files go up in parts. */
     void upload(String key, Path source, String contentType);
+
+    /** Server-side copy from another bucket (or this one) into {@code key}; never reads the bytes through us. */
+    void copyFrom(String sourceBucket, String sourceKey, String key, String contentType);
+
+    /** Lists the objects below {@code prefix} in {@code bucket}, page by page. */
+    void list(String bucket, String prefix, java.util.function.Consumer<StoredObject> consumer);
+
+    /** Streams an object of any bucket the credentials can read. The caller closes the stream. */
+    java.io.InputStream open(String bucket, String key);
+
+    /** The bucket the library lives in. */
+    String bucket();
 
     void delete(String key);
 
@@ -42,4 +55,6 @@ public interface ObjectStorage {
     record CompletedPart(int partNumber, String etag) { }
 
     record PresignedUrl(String url, Instant expiresAt) { }
+
+    record StoredObject(String key, long size, Instant lastModified) { }
 }

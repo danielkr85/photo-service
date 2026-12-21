@@ -18,6 +18,9 @@ import java.time.ZoneId;
  * @param defaultZone  time zone for EXIF capture times that carry no offset (most cameras)
  * @param thumbSize    longest edge of grid thumbnails, px
  * @param previewSize  longest edge of viewer previews, px
+ * @param ffmpeg       ffmpeg executable (name on the PATH or full path)
+ * @param ffprobe      ffprobe executable
+ * @param importRoot   the only folder server-side scans may read (mounted read-only at /import in the container)
  */
 @ConfigurationProperties(prefix = "app.processing")
 public record ProcessingProperties(
@@ -29,7 +32,10 @@ public record ProcessingProperties(
         int maxAttempts,
         ZoneId defaultZone,
         int thumbSize,
-        int previewSize) {
+        int previewSize,
+        String ffmpeg,
+        String ffprobe,
+        Path importRoot) {
 
     public ProcessingProperties {
         workers = workers > 0 ? workers : 2;
@@ -40,5 +46,8 @@ public record ProcessingProperties(
         defaultZone = defaultZone != null ? defaultZone : ZoneId.systemDefault();
         thumbSize = thumbSize > 0 ? thumbSize : 512;
         previewSize = previewSize > 0 ? previewSize : 2048;
+        ffmpeg = ffmpeg != null && !ffmpeg.isBlank() ? ffmpeg : "ffmpeg";
+        ffprobe = ffprobe != null && !ffprobe.isBlank() ? ffprobe : "ffprobe";
+        importRoot = importRoot != null ? importRoot : Path.of("/import");
     }
 }

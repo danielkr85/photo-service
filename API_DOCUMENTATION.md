@@ -1,7 +1,7 @@
 # Photo Service — API Reference
 
-REST API for the photo album: users and groups, the media library with tag-based access control, and uploads
-straight from the browser to S3 (MinIO locally). Video processing and admin backfill scans come next.
+REST API for the photo album: users and groups, the photo and video library with tag-based access control, uploads
+straight from the browser to S3 (MinIO locally), and admin backfill scans of folders and buckets.
 
 - **Base URL**: `/api/v1`. In production the UI and API share one origin behind the edge proxy, so the UI calls the
   relative path `/api/v1`; locally the API runs at `http://localhost:8080/api/v1`.
@@ -13,7 +13,8 @@ straight from the browser to S3 (MinIO locally). Video processing and admin back
 
 Contents: [Authentication](#authentication) · [Errors](#errors) · [Enums](#enums) · [Auth](#auth-endpoints) ·
 [Current user](#current-user) · [Admin users](#admin-users) · [Admin groups](#admin-groups) ·
-[Who sees what](#who-sees-what) · [Tags](#tags) · [Admin tags](#admin-tags) · [Uploads](#uploads) · [Media](#media)
+[Who sees what](#who-sees-what) · [Tags](#tags) · [Admin tags](#admin-tags) · [Uploads](#uploads) · [Media](#media) ·
+[Admin scans](#admin-scans)
 
 
 ## Authentication
@@ -100,8 +101,8 @@ Validation errors (400) add `fields`:
 | Enum | Values |
 |---|---|
 | `UserRole` | `USER`, `ADMIN` |
-| `MediaType` | `PHOTO`, `VIDEO` (video uploads are not accepted yet) |
-| `MediaStatus` | `UPLOADING` (bytes not all sent), `PROCESSING` (thumbnails being made), `READY`, `FAILED` (original kept, no thumbnails; see `processingError`) |
+| `MediaType` | `PHOTO`, `VIDEO` |
+| `MediaStatus` | `UPLOADING` (bytes not all sent), `IMPORTING` (a scan import is copying the file in), `PROCESSING` (thumbnails being made), `READY`, `FAILED` (original kept, no thumbnails; see `processingError`) |
 | `TakenAtSource` | `EXIF` (the file's own capture time), `FILE_MTIME` (the file's last-modified time), `UPLOAD` (upload time), `MANUAL` (set by the owner) |
 
 ---
@@ -237,7 +238,7 @@ grants.
 Every media endpoint applies one rule. An item is **visible** to you if:
 
 - you own it (all statuses, unfinished uploads included);
-- you are an ADMIN and it has been uploaded (`PROCESSING`, `READY` or `FAILED`); or
+- you are an ADMIN and it has been uploaded (`IMPORTING`, `PROCESSING`, `READY` or `FAILED`); or
 - it is `READY` and carries at least one tag that an admin has shared with a group you belong to.
 
 Untagged items, and items whose tags aren't shared with any of your groups, are private to the owner. Only the
@@ -291,7 +292,8 @@ The browser sends file bytes **directly to S3** using presigned URLs; the API ne
 2. Split the file into `partSize` chunks. PUT chunk `n` (bytes `(n-1)*partSize` up to `n*partSize`) to `parts[n-1].url`
    with no `Authorization` header. Keep each response's `ETag` header (the bucket's CORS exposes it).
 3. `POST /uploads/{mediaId}/complete` with every part number and ETag. The item becomes `PROCESSING`; a background
-   worker checks the SHA-256, reads EXIF and makes the thumbnail and preview, then it becomes `READY` (or `FAILED`).
+   worker checks the SHA-256, reads the metadata (EXIF for photos, ffprobe for videos) and makes the thumbnail and
+   preview (and for videos a browser-playable copy when needed), then it becomes `READY` (or `FAILED`).
 
 | Method | Path | Body | Response |
 |---|---|---|---|
@@ -303,7 +305,7 @@ The browser sends file bytes **directly to S3** using presigned URLs; the API ne
   `lastModified`: the file's last-modified instant; used as the capture time when the photo has no EXIF date
   (ignored if in the future or before 1826).
 - `mimeType`: may be `""` (Windows browsers send no type for HEIC): the file extension decides then. Accepted:
-  JPEG, PNG, GIF, WebP, HEIC/HEIF, TIFF, BMP; anything else → 400.
+  photos JPEG, PNG, GIF, WebP, HEIC/HEIF, TIFF, BMP; videos MP4, MOV, M4V, 3GP, AVI, MKV, WebM; anything else → 400.
 - **Duplicates**: a file whose SHA-256 is already in the library → 409 `"This file is already in the library"` with
   `existingMediaId` if you can see it. Your own unfinished upload of the same file is discarded and started over.
 - **Complete**: the parts must be numbered 1..`parts.length` from `Upload`, each once (else 400). A wrong
@@ -365,6 +367,13 @@ the file under its original name. Thumbnails (longest edge 512 px) and previews 
 metadata (no GPS). They are WebP in production; machines without libvips write JPEG. Before processing finishes
 they are `null`.
 
+**Videos**: the thumbnail and preview come from a frame about a second in. `durationMs`, `videoCodec` and
+`audioCodec` come from ffprobe; capture time and location from the file's QuickTime/MP4 tags. `playbackUrl`
+(READY videos only, else `null`) is what a `<video>` element should play: the original if every browser can play
+it (H.264 8-bit in MP4/MOV with AAC/MP3 or no audio), otherwise an H.264/AAC MP4 copy (longest edge at most
+1920 px). S3 serves both with range requests, so seeking works. Machines without ffmpeg fail videos with
+`processingError` `"Video processing needs ffmpeg, which isn't installed here"`.
+
 **`MediaPage`**:
 
 ```json
@@ -391,13 +400,106 @@ they are `null`.
   "takenAt": "2021-06-01T10:15:30Z", "takenAtSource": "EXIF",
   "cameraMake": "Apple", "cameraModel": "iPhone 13", "lens": "iPhone 13 back camera 5.1mm f/1.6",
   "iso": 50, "fNumber": 1.6, "exposureTime": "1/1124", "focalLength": 5.1,
-  "latitude": 40.6892, "longitude": -74.0445,
+  "latitude": 40.6892, "longitude": -74.0445, "videoCodec": null, "audioCodec": null,
   "title": "Sunset", "description": null, "processingError": null,
   "tags": [ { "id": 4, "name": "Holidays 2024", "sharedWith": [ { "id": 3, "name": "Family" } ] } ],
-  "thumbUrl": "https://…", "previewUrl": "https://…", "originalUrl": "https://…",
+  "thumbUrl": "https://…", "previewUrl": "https://…", "originalUrl": "https://…", "playbackUrl": null,
   "urlsExpireAt": "2026-12-19T15:44:00Z", "createdAt": "2026-12-19T14:44:00Z"
 }
 ```
 
 `canEdit` is true only for the owner. Capture time without an offset in the EXIF is read in the household time
 zone (`APP_TIME_ZONE`).
+
+---
+
+## Admin scans
+
+Backfill and dedupe. A scan walks a folder or bucket prefix, hashes every photo and video (SHA-256) and classifies
+each file against the library, so new files can be imported and copies found. **Sources are only read, never
+changed or deleted**: IN_LIBRARY and DUPLICATE_IN_SCAN rows are candidates for you to delete at the source.
+
+| Source | What it reads | How items arrive | How NEW items are imported |
+|---|---|---|---|
+| `LOCAL` | a folder below the server's import root (`APP_IMPORT_ROOT`, `/import` in the container, mounted read-only) | the server walks it in the background | `POST …/import`: the server copies the file into the bucket |
+| `BROWSER` | a folder on the admin's computer | the browser hashes files and posts them in batches | `POST …/items/{itemId}/upload`, then the usual upload PUTs and `/uploads/{mediaId}/complete` |
+| `S3` | `bucket` + `prefix` (any bucket the service's credentials can read) | the server lists and reads the objects in the background | `POST …/import`: server-side copy into the library bucket |
+
+All endpoints are ADMIN only.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/admin/scans` | — | 200 `Scan[]` (newest first) |
+| POST | `/admin/scans` | `{ source, root?, bucket?, prefix?, targetOwnerId }` | 201 `Scan` |
+| GET | `/admin/scans/folders?path=` | — | 200 `{ path, parent, folders[] }` (sub-folders of the import root; `path` relative, `""` = root) |
+| GET | `/admin/scans/{id}` | — | 200 `Scan` |
+| POST | `/admin/scans/{id}/items` | `{ items: [ { path, size, lastModified?, sha256?, error? } ] }` (1–1000) | 200 `Scan` (BROWSER, running) |
+| POST | `/admin/scans/{id}/finish` | — | 200 `Scan` (BROWSER: everything sent) |
+| POST | `/admin/scans/{id}/cancel` | — | 200 `Scan` (stops a running scan; found items stay) |
+| DELETE | `/admin/scans/{id}` | — | 204 |
+| GET | `/admin/scans/{id}/items?classification=&page=0&size=100` | — | 200 `ScanItemPage` (path order; size 1–500) |
+| GET | `/admin/scans/{id}/items.csv?classification=` | — | 200 `text/csv` attachment `scan-{id}[-{classification}].csv` |
+| POST | `/admin/scans/{id}/import` | `{ itemIds?: [id], all?: true }` | 200 `{ queued, skipped }` (LOCAL, S3) |
+| POST | `/admin/scans/{id}/items/{itemId}/upload` | — | 201 `Upload` (BROWSER) |
+
+- **Start**: `targetOwnerId` is who imported items will belong to (404 if unknown). LOCAL `root` is absolute or
+  relative to the import root (empty = all of it); outside it → 400 `"Scans can only read below <root>"`; missing →
+  400 `"Folder not found on the server: …"`. S3: `bucket` required; the library's own bucket only with a prefix
+  outside `originals/` and `derivatives/` (400). BROWSER `root` is the picked folder's name, for display.
+- **Walking** (LOCAL, S3) skips hidden files and folders, `@eaDir`, `$RECYCLE.BIN` and S3 folder markers. A file
+  with the same path, size and modification time as in an earlier scan of the same folder/bucket reuses that hash
+  instead of being read again. A scan running when the server restarts becomes `FAILED`
+  (`"The server restarted during the scan; start it again"`).
+- **Classification** (first match): `ERROR` (couldn't be read; see `error`), `UNSUPPORTED` (not an accepted photo or
+  video extension), `IN_LIBRARY` (same SHA-256 as a library item: `matchedMediaId`), `DUPLICATE_IN_SCAN` (same as
+  an earlier file of this scan: `matchedItemId`, `matchedPath`), else `NEW`.
+- **Browser items**: send `sha256` for photos and videos; omit it for other files (they become UNSUPPORTED) and
+  send `error` for files that couldn't be read. Posting to a finished scan → 400 `"This scan has already finished"`.
+- **Import** (LOCAL, S3; 400 for BROWSER, 400 while running): only NEW items not queued or imported yet count;
+  `skipped` = the rest, including items that entered the library meanwhile (they become IN_LIBRARY). Each queued
+  item becomes a media item in status `IMPORTING` owned by the target owner, then `PROCESSING` and `READY` like an
+  upload; the file's modification time is the capture time when it has no EXIF date. If the file changed since the
+  scan, or the copy fails for good, the item is removed again and the scan item gets `importStatus` `FAILED` with
+  the reason (e.g. `"The file changed since it was scanned; scan again"`).
+- **Browser upload**: starts an upload of a NEW item for the target owner (409 if the file is in the library by
+  now; 400 `"Only new files are imported"`, `"This file has already been imported"`,
+  `"This file is already being imported"`). The admin PUTs the parts and completes it at `/uploads/{mediaId}/complete`
+  (admins may complete or abort uploads that belong to a scan). Aborting sets the item back to `importStatus` `NONE`.
+- **Delete**: 400 `"Cancel the scan before deleting it"` while running, 400 `"Wait until this scan's imports have
+  finished"` while imports are queued. Deleting a scan never touches the library or the source.
+- **CSV**: columns `path,size_bytes,last_modified,sha256,classification,matched_media_id,matched_path,import_status,
+  imported_media_id,error`; cells starting with `= + - @` are prefixed with `'` so spreadsheets don't run them.
+
+**`Scan`**:
+
+```json
+{
+  "id": 7, "source": "LOCAL", "root": "/import/old-laptop", "bucket": null, "prefix": null,
+  "status": "COMPLETED", "targetOwner": { "id": 2, "displayName": "Alice" },
+  "filesFound": 1532, "filesProcessed": 1532,
+  "classifications": { "NEW": 410, "IN_LIBRARY": 980, "DUPLICATE_IN_SCAN": 97, "UNSUPPORTED": 44, "ERROR": 1 },
+  "newBytes": 2147483648,
+  "imports": { "queued": 0, "imported": 410, "failed": 0 },
+  "error": null, "startedAt": "2026-12-19T14:00:00Z", "finishedAt": "2026-12-19T14:20:31Z"
+}
+```
+
+`status`: `RUNNING`, `COMPLETED`, `FAILED` (`error` says why), `CANCELLED`. `filesFound` is known once a LOCAL/S3
+walk has counted the files; poll while `RUNNING`.
+
+**`ScanItemPage`**:
+
+```json
+{
+  "items": [ {
+    "id": 91, "path": "2019/sunset copy.jpg", "sizeBytes": 2483112, "lastModified": "2019-08-01T19:30:00Z",
+    "sha256": "9f86…", "classification": "DUPLICATE_IN_SCAN", "matchedMediaId": null,
+    "matchedItemId": 88, "matchedPath": "2019/sunset.jpg",
+    "importStatus": "NONE", "importedMediaId": null, "error": null
+  } ],
+  "page": 0, "size": 100, "totalItems": 97, "totalPages": 1
+}
+```
+
+`importStatus`: `NONE`, `QUEUED`, `IMPORTED`, `FAILED`. Paths are relative to the scan root (LOCAL, BROWSER) or the
+full object key (S3).

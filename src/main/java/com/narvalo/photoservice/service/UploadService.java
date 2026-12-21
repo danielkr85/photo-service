@@ -13,7 +13,16 @@ public interface UploadService {
     /** 409 (with the existing id if visible) if the file is already in the library; 400 for unsupported types. */
     UploadResponseDto startUpload(UploadRequestDto request);
 
-    /** Completes the multipart upload and queues processing. Owner only; 400 if already completed. */
+    /**
+     * Same, for an item that will belong to {@code ownerId} (admin import of a browser-scan item). The caller links it
+     * to its scan item; the admin may then complete or abort it.
+     */
+    UploadResponseDto startUploadFor(UploadRequestDto request, Long ownerId);
+
+    /**
+     * Completes the multipart upload and queues processing. Owner only (or an admin, for a browser-scan import);
+     * 400 if already completed.
+     */
     MediaDetailDto completeUpload(UUID mediaId, UploadCompleteRequestDto request);
 
     /** Abandons an upload in progress. Owner only. */

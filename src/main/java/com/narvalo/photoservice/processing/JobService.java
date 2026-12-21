@@ -1,6 +1,7 @@
 package com.narvalo.photoservice.processing;
 
 import com.narvalo.photoservice.entity.DerivativeKind;
+import com.narvalo.photoservice.entity.ImportStatus;
 import com.narvalo.photoservice.entity.JobKind;
 import com.narvalo.photoservice.entity.JobStatus;
 import com.narvalo.photoservice.entity.Media;
@@ -8,10 +9,15 @@ import com.narvalo.photoservice.entity.MediaDerivative;
 import com.narvalo.photoservice.entity.MediaStatus;
 import com.narvalo.photoservice.entity.MediaType;
 import com.narvalo.photoservice.entity.ProcessingJob;
+import com.narvalo.photoservice.entity.Scan;
+import com.narvalo.photoservice.entity.ScanItem;
+import com.narvalo.photoservice.entity.ScanSource;
 import com.narvalo.photoservice.entity.TakenAtSource;
 import com.narvalo.photoservice.repository.MediaDerivativeRepository;
 import com.narvalo.photoservice.repository.MediaRepository;
 import com.narvalo.photoservice.repository.ProcessingJobRepository;
+import com.narvalo.photoservice.repository.ScanItemRepository;
+import com.narvalo.photoservice.repository.ScanRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -20,13 +26,15 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
  * Database side of processing: queueing, claiming, finishing and failing jobs. Each method is its own short
- * transaction; the slow work (downloads, resizing, uploads) happens in {@link MediaProcessor} between them.
+ * transaction; the slow work (copies, downloads, ffmpeg, resizing, uploads) happens in {@link MediaProcessor}
+ * between them.
  */
 @Slf4j
 @Service
@@ -37,12 +45,25 @@ public class JobService {
     private final ProcessingJobRepository jobRepository;
     private final MediaRepository mediaRepository;
     private final MediaDerivativeRepository derivativeRepository;
+    private final ScanItemRepository scanItemRepository;
+    private final ScanRepository scanRepository;
     private final ProcessingProperties properties;
     private final Clock clock;
 
     /** What the processor needs to know about a claimed job's media. */
-    public record WorkItem(long jobId, int attempt, UUID mediaId, MediaType type, String originalKey, String mimeType,
-            String sha256, long sizeBytes, TakenAtSource takenAtSource) { }
+    public record WorkItem(long jobId, JobKind kind, MediaStatus status, UUID mediaId, MediaType type,
+            String originalKey, String originalFilename, String mimeType, String sha256, long sizeBytes,
+            Long scanItemId) {
+
+        /** Lower-case file extension of the original name, or "". */
+        public String extension() {
+            int dot = originalFilename.lastIndexOf('.');
+            return dot >= 0 ? originalFilename.substring(dot + 1).toLowerCase(java.util.Locale.ROOT) : "";
+        }
+    }
+
+    /** Where an import reads from: a file below the import root, or an S3 object. */
+    public record ImportSource(ScanSource source, String root, String bucket, String path) { }
 
     /** One generated file, already uploaded to {@code key}. */
     public record GeneratedDerivative(DerivativeKind kind, String key, String mimeType, int width, int height,
@@ -50,10 +71,12 @@ public class JobService {
 
     @Transactional
     public void enqueue(UUID mediaId) {
-        Instant now = clock.instant();
-        jobRepository.save(ProcessingJob.builder()
-                .mediaId(mediaId).kind(JobKind.PROCESS).status(JobStatus.PENDING).runAfter(now).createdAt(now)
-                .build());
+        save(mediaId, JobKind.PROCESS, null);
+    }
+
+    @Transactional
+    public void enqueueImport(UUID mediaId, long scanItemId) {
+        save(mediaId, JobKind.IMPORT, scanItemId);
     }
 
     @Transactional
@@ -74,51 +97,72 @@ public class JobService {
             jobRepository.delete(job);
             return Optional.empty();
         }
-        media.setStatus(MediaStatus.PROCESSING);
-        return Optional.of(new WorkItem(jobId, job.getAttempts(), media.getId(), media.getType(),
-                media.getOriginalKey(), media.getMimeType(), media.getSha256(), media.getSizeBytes(),
-                media.getTakenAtSource()));
+        if (media.getStatus() != MediaStatus.IMPORTING) {
+            media.setStatus(MediaStatus.PROCESSING);
+        }
+        return Optional.of(new WorkItem(jobId, job.getKind(), media.getStatus(), media.getId(), media.getType(),
+                media.getOriginalKey(), media.getOriginalFilename(), media.getMimeType(), media.getSha256(),
+                media.getSizeBytes(), job.getScanItemId()));
+    }
+
+    public ImportSource importSource(long scanItemId) {
+        ScanItem item = scanItemRepository.findById(scanItemId)
+                .orElseThrow(() -> new IllegalStateException("The scan item is gone"));
+        Scan scan = scanRepository.findById(item.getScanId())
+                .orElseThrow(() -> new IllegalStateException("The scan is gone"));
+        return new ImportSource(scan.getSource(), scan.getRoot(), scan.getS3Bucket(), item.getPath());
+    }
+
+    /** The original is in the bucket now; processing continues in the same job. */
+    @Transactional
+    public void imported(UUID mediaId) {
+        mediaRepository.findById(mediaId).ifPresent(media -> {
+            media.setStatus(MediaStatus.PROCESSING);
+            media.setUpdatedAt(now());
+        });
     }
 
     /** Stores what processing found and made, marks the media READY and the job DONE. */
     @Transactional
-    public void finish(long jobId, UUID mediaId, PhotoMetadata metadata, Integer width, Integer height,
-            List<GeneratedDerivative> derivatives) {
+    public void finish(long jobId, UUID mediaId, MediaFacts facts, List<GeneratedDerivative> derivatives) {
         Media media = mediaRepository.findById(mediaId).orElse(null);
         jobRepository.findById(jobId).ifPresent(job -> {
             job.setStatus(JobStatus.DONE);
             job.setLockedUntil(null);
             job.setLastError(null);
-            job.setUpdatedAt(clock.instant());
+            job.setUpdatedAt(now());
         });
         if (media == null) {
             return; // deleted while processing; its files are cleaned up with it
         }
-        apply(media, metadata);
-        media.setWidth(width);
-        media.setHeight(height);
+        apply(media, facts);
         media.setStatus(MediaStatus.READY);
         media.setProcessingError(null);
-        media.setUpdatedAt(clock.instant());
+        media.setUpdatedAt(now());
         derivativeRepository.deleteByMediaId(mediaId);
         derivativeRepository.flush();
         derivativeRepository.saveAll(derivatives.stream().map(d -> MediaDerivative.builder()
                 .mediaId(mediaId).kind(d.kind()).s3Key(d.key()).mimeType(d.mimeType())
                 .width(d.width()).height(d.height()).sizeBytes(d.sizeBytes()).build()).toList());
+        markImported(mediaId, null);
         log.info("Media {} processed ({} derivatives)", mediaId, derivatives.size());
     }
 
     /**
      * Records a failure. Retryable failures go back to PENDING with a growing delay until {@code maxAttempts};
-     * after that, or for permanent failures, the job and its media become FAILED with the reason shown to users.
+     * after that, or for permanent failures, the job becomes FAILED. Media whose original made it into the bucket
+     * becomes FAILED with the reason shown to users; an import whose copy never happened is removed again and its
+     * scan item marked FAILED.
+     *
+     * @return the original's key when a failed import was removed, so the caller can delete a partial copy
      */
     @Transactional
-    public void fail(long jobId, String reason, boolean retryable) {
+    public Optional<String> fail(long jobId, String reason, boolean retryable) {
         ProcessingJob job = jobRepository.findById(jobId).orElse(null);
         if (job == null) {
-            return;
+            return Optional.empty();
         }
-        Instant now = clock.instant();
+        Instant now = now();
         String message = abbreviate(reason == null || reason.isBlank() ? "Processing failed" : reason, 1000);
         job.setLastError(message);
         job.setLockedUntil(null);
@@ -128,31 +172,71 @@ public class JobService {
             job.setRunAfter(now.plus(Duration.ofMinutes((long) job.getAttempts() * job.getAttempts())));
             log.warn("Job {} for media {} failed (attempt {}), will retry: {}", jobId, job.getMediaId(),
                     job.getAttempts(), message);
-            return;
+            return Optional.empty();
         }
         job.setStatus(JobStatus.FAILED);
-        mediaRepository.findById(job.getMediaId()).ifPresent(media -> {
+        Media media = mediaRepository.findById(job.getMediaId()).orElse(null);
+        if (media != null && media.getStatus() == MediaStatus.IMPORTING) {
+            scanItemRepository.findByImportedMediaIdAndImportStatus(media.getId(), ImportStatus.QUEUED)
+                    .forEach(item -> {
+                        item.setImportStatus(ImportStatus.FAILED);
+                        item.setImportedMediaId(null);
+                        item.setError(message);
+                    });
+            jobRepository.delete(job);
+            mediaRepository.delete(media);
+            log.warn("Import job {} failed permanently: {}", jobId, message);
+            return Optional.of(media.getOriginalKey());
+        }
+        if (media != null) {
             media.setStatus(MediaStatus.FAILED);
             media.setProcessingError(message);
             media.setUpdatedAt(now);
-        });
+            // The original is in the library; only its thumbnails are missing.
+            markImported(media.getId(), message);
+        }
         log.warn("Job {} for media {} failed permanently: {}", jobId, job.getMediaId(), message);
+        return Optional.empty();
     }
 
-    private void apply(Media media, PhotoMetadata m) {
-        if (m.takenAt() != null) {
-            media.setTakenAt(m.takenAt());
+    private void markImported(UUID mediaId, String error) {
+        scanItemRepository.findByImportedMediaIdAndImportStatus(mediaId, ImportStatus.QUEUED).forEach(item -> {
+            item.setImportStatus(ImportStatus.IMPORTED);
+            item.setError(error);
+        });
+    }
+
+    private void save(UUID mediaId, JobKind kind, Long scanItemId) {
+        Instant now = now();
+        jobRepository.save(ProcessingJob.builder()
+                .mediaId(mediaId).kind(kind).status(JobStatus.PENDING).runAfter(now).createdAt(now)
+                .scanItemId(scanItemId)
+                .build());
+    }
+
+    private void apply(Media media, MediaFacts f) {
+        if (f.takenAt() != null && media.getTakenAtSource() != TakenAtSource.MANUAL) {
+            media.setTakenAt(f.takenAt().truncatedTo(ChronoUnit.MICROS));
             media.setTakenAtSource(TakenAtSource.EXIF);
         }
-        media.setCameraMake(m.cameraMake());
-        media.setCameraModel(m.cameraModel());
-        media.setLens(m.lens());
-        media.setIso(m.iso());
-        media.setFNumber(m.fNumber());
-        media.setExposureTime(m.exposureTime());
-        media.setFocalLength(m.focalLength());
-        media.setLatitude(m.latitude());
-        media.setLongitude(m.longitude());
+        media.setWidth(f.width());
+        media.setHeight(f.height());
+        media.setDurationMs(f.durationMs());
+        media.setCameraMake(f.cameraMake());
+        media.setCameraModel(f.cameraModel());
+        media.setLens(f.lens());
+        media.setIso(f.iso());
+        media.setFNumber(f.fNumber());
+        media.setExposureTime(f.exposureTime());
+        media.setFocalLength(f.focalLength());
+        media.setLatitude(f.latitude());
+        media.setLongitude(f.longitude());
+        media.setVideoCodec(f.videoCodec());
+        media.setAudioCodec(f.audioCodec());
+    }
+
+    private Instant now() {
+        return clock.instant().truncatedTo(ChronoUnit.MICROS);
     }
 
     private static String abbreviate(String text, int max) {

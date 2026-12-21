@@ -4,6 +4,8 @@ import com.narvalo.photoservice.repository.GroupRepository;
 import com.narvalo.photoservice.repository.MediaDerivativeRepository;
 import com.narvalo.photoservice.repository.MediaRepository;
 import com.narvalo.photoservice.repository.ProcessingJobRepository;
+import com.narvalo.photoservice.repository.ScanItemRepository;
+import com.narvalo.photoservice.repository.ScanRepository;
 import com.narvalo.photoservice.repository.RefreshTokenRepository;
 import com.narvalo.photoservice.repository.TagRepository;
 import com.narvalo.photoservice.repository.UserRepository;
@@ -23,6 +25,8 @@ public final class TestDatabase {
         context.getBean(LoginAttemptThrottle.class).reset();
         context.getBean(ProcessingJobRepository.class).deleteAllInBatch();
         context.getBean(MediaDerivativeRepository.class).deleteAllInBatch();
+        context.getBean(ScanItemRepository.class).deleteAllInBatch();
+        context.getBean(ScanRepository.class).deleteAllInBatch();
         context.getBean(MediaRepository.class).deleteAll(); // also clears media_tags
         context.getBean(TagRepository.class).deleteAll(); // also clears tag_grants
         context.getBean(GroupRepository.class).deleteAll();

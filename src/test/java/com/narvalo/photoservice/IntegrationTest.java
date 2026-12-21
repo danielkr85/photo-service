@@ -16,7 +16,9 @@ import java.lang.annotation.Target;
  */
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
-@SpringBootTest(properties = "app.processing.enabled=false")
+@SpringBootTest(properties = {
+        "app.processing.enabled=false",
+        "app.processing.import-root=${java.io.tmpdir}/photo-service-import-test"})
 @Import(TestcontainersConfiguration.class)
 @ActiveProfiles("local")
 public @interface IntegrationTest {

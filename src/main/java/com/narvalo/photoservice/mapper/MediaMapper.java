@@ -19,18 +19,19 @@ public final class MediaMapper {
     }
 
     public static MediaDetailDto toDetail(Media m, long callerId, PresignedUrl thumb, PresignedUrl preview,
-            PresignedUrl original) {
+            PresignedUrl original, PresignedUrl playback) {
         boolean mine = m.getOwner().getId() == callerId;
-        Instant expires = java.util.stream.Stream.of(thumb, preview, original).filter(java.util.Objects::nonNull)
+        Instant expires = java.util.stream.Stream.of(thumb, preview, original, playback).filter(java.util.Objects::nonNull)
                 .map(PresignedUrl::expiresAt).min(Instant::compareTo).orElse(null);
         return new MediaDetailDto(m.getId(), m.getType(), m.getStatus(),
                 new MediaDetailDto.Owner(m.getOwner().getId(), m.getOwner().getDisplayName()),
                 mine, mine, m.getOriginalFilename(), m.getSizeBytes(), m.getMimeType(), m.getWidth(), m.getHeight(),
                 m.getDurationMs(), m.getTakenAt(), m.getTakenAtSource(), m.getCameraMake(), m.getCameraModel(),
                 m.getLens(), m.getIso(), m.getFNumber(), m.getExposureTime(), m.getFocalLength(), m.getLatitude(),
-                m.getLongitude(), m.getTitle(), m.getDescription(), m.getProcessingError(),
+                m.getLongitude(), m.getVideoCodec(), m.getAudioCodec(), m.getTitle(), m.getDescription(),
+                m.getProcessingError(),
                 m.getTags().stream().sorted(TagMapper.BY_NAME).map(TagMapper::toDto).toList(),
-                url(thumb), url(preview), url(original), expires, m.getCreatedAt());
+                url(thumb), url(preview), url(original), url(playback), expires, m.getCreatedAt());
     }
 
     private static String url(PresignedUrl url) {

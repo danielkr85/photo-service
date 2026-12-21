@@ -152,8 +152,16 @@ public class MediaServiceImpl implements MediaService {
         Map<DerivativeKind, MediaDerivative> derivatives = derivativeRepository.findByMediaId(id).stream()
                 .collect(Collectors.toMap(MediaDerivative::getKind, Function.identity()));
         PresignedUrl original = storage.presignGet(media.getOriginalKey(), media.getOriginalFilename());
+        // Videos play from the H.264 copy when one was made, otherwise from the original itself (inline).
+        PresignedUrl playback = null;
+        if (media.getType() == com.narvalo.photoservice.entity.MediaType.VIDEO
+                && media.getStatus() == com.narvalo.photoservice.entity.MediaStatus.READY) {
+            playback = derivatives.containsKey(DerivativeKind.PLAYBACK)
+                    ? presign(derivatives.get(DerivativeKind.PLAYBACK))
+                    : storage.presignGet(media.getOriginalKey(), null);
+        }
         return MediaMapper.toDetail(media, currentUser.id(), presign(derivatives.get(DerivativeKind.THUMB)),
-                presign(derivatives.get(DerivativeKind.PREVIEW)), original);
+                presign(derivatives.get(DerivativeKind.PREVIEW)), original, playback);
     }
 
     private Specification<Media> filters(MediaQuery query, long userId) {

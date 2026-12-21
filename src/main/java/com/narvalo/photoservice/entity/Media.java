@@ -107,6 +107,12 @@ public class Media {
     @Column(name = "description")
     private String description;
 
+    @Column(name = "video_codec")
+    private String videoCodec;
+
+    @Column(name = "audio_codec")
+    private String audioCodec;
+
     @Column(name = "processing_error")
     private String processingError;
 

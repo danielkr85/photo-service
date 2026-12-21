@@ -4,16 +4,19 @@ import com.narvalo.photoservice.dto.request.UploadCompleteRequestDto;
 import com.narvalo.photoservice.dto.request.UploadRequestDto;
 import com.narvalo.photoservice.dto.response.MediaDetailDto;
 import com.narvalo.photoservice.dto.response.UploadResponseDto;
+import com.narvalo.photoservice.entity.ImportStatus;
 import com.narvalo.photoservice.entity.Media;
 import com.narvalo.photoservice.entity.MediaStatus;
 import com.narvalo.photoservice.entity.TakenAtSource;
 import com.narvalo.photoservice.exception.DuplicateMediaException;
 import com.narvalo.photoservice.processing.JobService;
 import com.narvalo.photoservice.repository.MediaRepository;
+import com.narvalo.photoservice.repository.ScanItemRepository;
 import com.narvalo.photoservice.repository.UserRepository;
 import com.narvalo.photoservice.security.CurrentUser;
 import com.narvalo.photoservice.security.MediaAccessGuard;
 import com.narvalo.photoservice.service.MediaFormats;
+import com.narvalo.photoservice.service.MediaKeys;
 import com.narvalo.photoservice.service.MediaService;
 import com.narvalo.photoservice.service.UploadService;
 import com.narvalo.photoservice.storage.ObjectStorage;
@@ -25,8 +28,6 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -46,10 +47,8 @@ public class UploadServiceImpl implements UploadService {
     /** Uploads not completed within this time are removed. */
     static final Duration STALE_AFTER = Duration.ofHours(24);
 
-    /** Earliest plausible capture time; older file dates (e.g. 1970 from a reset clock) are ignored. */
-    private static final Instant EARLIEST = Instant.parse("1826-01-01T00:00:00Z");
-
     private final MediaRepository mediaRepository;
+    private final ScanItemRepository scanItemRepository;
     private final UserRepository userRepository;
     private final ObjectStorage storage;
     private final JobService jobService;
@@ -61,15 +60,20 @@ public class UploadServiceImpl implements UploadService {
     @Override
     @Transactional
     public UploadResponseDto startUpload(UploadRequestDto request) {
-        Long userId = currentUser.id();
+        return startUploadFor(request, currentUser.id());
+    }
+
+    @Override
+    @Transactional
+    public UploadResponseDto startUploadFor(UploadRequestDto request, Long userId) {
         MediaFormats.Format format = MediaFormats.detect(request.mimeType(), request.filename())
                 .orElseThrow(() -> new IllegalArgumentException(
-                        "Unsupported file type: photos must be JPEG, PNG, GIF, WebP, HEIC, TIFF or BMP"));
+                        MediaFormats.UNSUPPORTED_MESSAGE));
 
         Media existing = mediaRepository.findBySha256(request.sha256()).orElse(null);
         if (existing != null) {
             if (existing.getStatus() == MediaStatus.UPLOADING && existing.getOwner().getId().equals(userId)) {
-                // The caller's own earlier attempt (tab closed, network lost): start over.
+                // An earlier attempt for the same owner (tab closed, network lost): start over.
                 discard(existing);
                 mediaRepository.flush();
             } else {
@@ -80,12 +84,10 @@ public class UploadServiceImpl implements UploadService {
 
         Instant now = now();
         UUID id = UUID.randomUUID();
-        ZonedDateTime utc = now.atZone(ZoneOffset.UTC);
-        String key = "originals/%d/%02d/%s.%s".formatted(utc.getYear(), utc.getMonthValue(), id, format.extension());
+        String key = MediaKeys.originalKey(id, format.extension(), now);
         String uploadId = storage.createMultipartUpload(key, format.mimeType());
 
-        boolean useFileDate = request.lastModified() != null && request.lastModified().isAfter(EARLIEST)
-                && !request.lastModified().isAfter(now);
+        Instant fileDate = MediaKeys.plausibleFileDate(request.lastModified(), now);
         mediaRepository.save(Media.builder()
                 .id(id)
                 .owner(userRepository.getReferenceById(userId))
@@ -97,8 +99,8 @@ public class UploadServiceImpl implements UploadService {
                 .originalFilename(request.filename().strip())
                 .originalKey(key)
                 .uploadId(uploadId)
-                .takenAt(useFileDate ? request.lastModified().truncatedTo(ChronoUnit.MICROS) : now)
-                .takenAtSource(useFileDate ? TakenAtSource.FILE_MTIME : TakenAtSource.UPLOAD)
+                .takenAt(fileDate != null ? fileDate : now)
+                .takenAtSource(fileDate != null ? TakenAtSource.FILE_MTIME : TakenAtSource.UPLOAD)
                 .createdAt(now)
                 .updatedAt(now)
                 .build());
@@ -166,7 +168,10 @@ public class UploadServiceImpl implements UploadService {
     }
 
     private Media requireUploading(UUID mediaId) {
-        Media media = guard.requireOwner(mediaId);
+        Media media = mediaRepository.findById(mediaId)
+                .filter(m -> m.getOwner().getId().equals(currentUser.id()) || (currentUser.isAdmin()
+                        && scanItemRepository.existsByImportedMediaIdAndImportStatus(m.getId(), ImportStatus.QUEUED)))
+                .orElseGet(() -> guard.requireOwner(mediaId)); // the usual 404 / 403
         if (media.getStatus() != MediaStatus.UPLOADING) {
             throw new IllegalStateException("This upload is already complete");
         }
@@ -178,6 +183,7 @@ public class UploadServiceImpl implements UploadService {
             storage.abortMultipartUpload(media.getOriginalKey(), media.getUploadId());
         }
         storage.delete(media.getOriginalKey());
+        scanItemRepository.resetImport(media.getId());
         mediaRepository.delete(media);
     }
 
