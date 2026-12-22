@@ -221,7 +221,7 @@ public class ScanServiceImpl implements ScanService {
     public void writeCsv(Long id, ScanClassification classification, Writer writer) throws IOException {
         requireScan(id);
         writer.write("path,size_bytes,last_modified,sha256,classification,matched_media_id,matched_path,"
-                + "import_status,imported_media_id,error,matched_in_trash\r\n");
+                + "import_status,imported_media_id,error,matched_in_trash,taken_at,taken_at_source\r\n");
         for (int page = 0; ; page++) {
             Page<ScanItem> items = load(id, classification, PageRequest.of(page, CSV_PAGE, PATH_ORDER));
             for (ScanItemDto i : toDtos(id, items.getContent())) {
@@ -230,7 +230,9 @@ public class ScanServiceImpl implements ScanService {
                         i.classification().name(), csv(i.matchedMediaId() != null ? i.matchedMediaId().toString() : null),
                         csv(i.matchedPath()), i.importStatus().name(),
                         csv(i.importedMediaId() != null ? i.importedMediaId().toString() : null), csv(i.error()),
-                        String.valueOf(i.matchedInTrash())));
+                        String.valueOf(i.matchedInTrash()),
+                        csv(i.takenAt() != null ? i.takenAt().toString() : null),
+                        i.takenAtSource() != null ? i.takenAtSource().name() : ""));
                 writer.write("\r\n");
             }
             if (!items.hasNext()) {
@@ -283,7 +285,7 @@ public class ScanServiceImpl implements ScanService {
                 continue;
             }
             UUID mediaId = UUID.randomUUID();
-            Instant fileDate = MediaKeys.plausibleFileDate(item.getLastModified(), now);
+            Instant fileDate = MediaKeys.plausibleFileDate(item.getTakenAt(), now);
             mediaRepository.save(Media.builder()
                     .id(mediaId)
                     .owner(scan.getTargetOwner())
@@ -295,7 +297,7 @@ public class ScanServiceImpl implements ScanService {
                     .originalFilename(MediaKeys.fileName(item.getPath()))
                     .originalKey(MediaKeys.originalKey(mediaId, format.extension(), now))
                     .takenAt(fileDate != null ? fileDate : now)
-                    .takenAtSource(fileDate != null ? TakenAtSource.FILE_MTIME : TakenAtSource.UPLOAD)
+                    .takenAtSource(fileDate != null ? item.getTakenAtSource().takenAtSource() : TakenAtSource.UPLOAD)
                     .createdAt(now)
                     .updatedAt(now)
                     .build());

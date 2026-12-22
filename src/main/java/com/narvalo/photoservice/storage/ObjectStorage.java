@@ -1,5 +1,7 @@
 package com.narvalo.photoservice.storage;
 
+import java.util.Map;
+
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
@@ -52,7 +54,20 @@ public interface ObjectStorage {
     /** When presigned PUT URLs created now expire. */
     Instant uploadUrlsExpireAt();
 
+    /**
+     * An object's tags (empty if it has none). Throws {@link NotAllowedException} when these credentials may not
+     * read tags (s3:GetObjectTagging).
+     */
+    Map<String, String> tags(String bucket, String key);
+
     record CompletedPart(int partNumber, String etag) { }
+
+    /** The storage refused the request for lack of permission. */
+    class NotAllowedException extends RuntimeException {
+        public NotAllowedException(String message) {
+            super(message);
+        }
+    }
 
     record PresignedUrl(String url, Instant expiresAt) { }
 

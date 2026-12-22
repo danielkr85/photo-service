@@ -370,6 +370,54 @@ class ScanIntegrationTest {
     }
 
     @Test
+    void s3Scan_datesFilesByTagThenFolderThenStorageTime() throws Exception {
+        if (s3.listBuckets().buckets().stream().noneMatch(b -> b.name().equals(SOURCE_BUCKET))) {
+            s3.createBucket(b -> b.bucket(SOURCE_BUCKET));
+        }
+        s3.listObjectsV2Paginator(b -> b.bucket(SOURCE_BUCKET)).contents()
+                .forEach(o -> s3.deleteObject(b -> b.bucket(SOURCE_BUCKET).key(o.key())));
+        String tagged = "dated/year=2018/month=12/day=26/tagged.jpg";
+        String foldered = "dated/year=2019/month=03/day=14/folder.jpg";
+        String plain = "dated/misc/plain.jpg";
+        s3.putObject(b -> b.bucket(SOURCE_BUCKET).key(tagged).tagging(software.amazon.awssdk.services.s3.model.Tagging
+                        .builder().tagSet(software.amazon.awssdk.services.s3.model.Tag.builder()
+                                .key("modification_time").value("2018-12-25 07:10:43").build()).build()),
+                RequestBody.fromBytes(jpeg(300, 200, Color.RED)));
+        s3.putObject(b -> b.bucket(SOURCE_BUCKET).key(foldered), RequestBody.fromBytes(jpeg(300, 200, Color.GREEN)));
+        s3.putObject(b -> b.bucket(SOURCE_BUCKET).key(plain), RequestBody.fromBytes(jpeg(300, 200, Color.BLUE)));
+        java.time.ZoneId zone = properties.defaultZone();
+        Instant savedTime = java.time.LocalDateTime.parse("2018-12-25T07:10:43").atZone(zone).toInstant();
+        Instant folderDay = java.time.LocalDateTime.parse("2019-03-14T12:00:00").atZone(zone).toInstant();
+
+        long scanId = startScan("{\"source\":\"S3\",\"bucket\":\"" + SOURCE_BUCKET
+                + "\",\"prefix\":\"dated/\",\"targetOwnerId\":" + alice.getId() + "}");
+        walker.await(scanId);
+        Map<String, Map<String, Object>> items = items(scanId);
+        assertThat(items.get(tagged)).containsEntry("takenAt", savedTime.toString())
+                .containsEntry("takenAtSource", "MTIME_TAG");
+        assertThat(items.get(foldered)).containsEntry("takenAt", folderDay.toString())
+                .containsEntry("takenAtSource", "FOLDER");
+        assertThat(items.get(plain)).containsEntry("takenAt", items.get(plain).get("lastModified"))
+                .containsEntry("takenAtSource", "STORED");
+        String csv = call(get("/api/v1/admin/scans/" + scanId + "/items.csv"), adminToken)
+                .andReturn().getResponse().getContentAsString();
+        assertThat(csv).contains(",taken_at,taken_at_source\r\n").contains(savedTime + ",MTIME_TAG\r\n");
+
+        call(post("/api/v1/admin/scans/" + scanId + "/import"), adminToken, "{\"all\":true}")
+                .andExpect(jsonPath("$.queued").value(3));
+        assertThat(worker.drain()).isEqualTo(3);
+        Map<String, Media> media = mediaRepository.findAll().stream()
+                .collect(Collectors.toMap(Media::getOriginalFilename, m -> m));
+        assertThat(media.get("tagged.jpg").getTakenAt()).isEqualTo(savedTime);
+        assertThat(media.get("tagged.jpg").getTakenAtSource()).isEqualTo(TakenAtSource.FILE_MTIME);
+        assertThat(media.get("folder.jpg").getTakenAt()).isEqualTo(folderDay);
+        assertThat(media.get("folder.jpg").getTakenAtSource()).isEqualTo(TakenAtSource.FOLDER);
+        assertThat(media.get("plain.jpg").getTakenAtSource()).isEqualTo(TakenAtSource.FILE_MTIME);
+        call(get("/api/v1/media/" + media.get("folder.jpg").getId()), aliceToken)
+                .andExpect(jsonPath("$.takenAtSource").value("FOLDER"));
+    }
+
+    @Test
     void localImport_ofAChangedFileFails() throws Exception {
         Path file = root.resolve("pic.jpg");
         write(file, jpeg(500, 400, Color.BLUE), null);

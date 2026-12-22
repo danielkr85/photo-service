@@ -1,5 +1,10 @@
 package com.narvalo.photoservice.scanning;
 
+import com.narvalo.photoservice.entity.ScanDateSource;
+import com.narvalo.photoservice.processing.ProcessingProperties;
+import com.narvalo.photoservice.service.MediaKeys;
+import java.util.Optional;
+
 import com.narvalo.photoservice.entity.ScanSource;
 import com.narvalo.photoservice.processing.Hashing;
 import com.narvalo.photoservice.repository.ScanRepository;
@@ -28,7 +33,9 @@ import java.util.function.Consumer;
 /**
  * Runs LOCAL and S3 scans in the background, one virtual thread per scan: counts the files, then hashes and
  * classifies each one. Sources are only read. A file whose path, size and modification time match an earlier scan
- * of the same place reuses that scan's hash instead of being read again.
+ * of the same place reuses that scan's hash instead of being read again. S3 files are dated, for when they have no
+ * date of their own, by a saved modification time tag, else a {@code year=/month=/day=} folder, else the time
+ * they were stored.
  */
 @Slf4j
 @Component
@@ -43,6 +50,7 @@ public class ScanWalker {
     private final ObjectStorage storage;
     private final TransactionTemplate transactions;
     private final Clock clock;
+    private final ProcessingProperties properties;
     private final Map<Long, Thread> running = new ConcurrentHashMap<>();
 
     /** What to walk: a folder (already checked to be below the import root) or a bucket prefix. */
@@ -132,13 +140,28 @@ public class ScanWalker {
             }
         });
         recorder.found(target.scanId(), count[0]);
+        boolean[] tagsAllowed = {true};
         storage.list(target.bucket(), target.prefix(), o -> {
             if (o.key().endsWith("/")) {
                 return; // folder marker
             }
             String sha256 = null;
             String error = null;
+            Instant takenAt = o.lastModified();
+            ScanDateSource dateSource = ScanDateSource.STORED;
             if (ScanRecorder.supported(o.key())) {
+                Optional<Instant> tagged = tagsAllowed[0]
+                        ? plausible(tags(target.bucket(), o.key(), tagsAllowed)
+                                .flatMap(tags -> CaptureDates.fromTags(tags, properties.defaultZone())))
+                        : Optional.empty();
+                Optional<Instant> folder = plausible(CaptureDates.fromFolder(o.key(), properties.defaultZone()));
+                if (tagged.isPresent()) {
+                    takenAt = tagged.get();
+                    dateSource = ScanDateSource.MTIME_TAG;
+                } else if (folder.isPresent()) {
+                    takenAt = folder.get();
+                    dateSource = ScanDateSource.FOLDER;
+                }
                 sha256 = recorder.knownHash(target.scanId(), ScanSource.S3, target.bucket(), o.key(), o.size(),
                         o.lastModified()).orElse(null);
                 if (sha256 == null) {
@@ -151,9 +174,29 @@ public class ScanWalker {
             }
             recorder.record(target.scanId(),
                     new ScanRecorder.Candidate(o.key(), o.size(), o.lastModified(), error == null ? sha256 : null,
-                            error));
+                            error, takenAt, dateSource));
             progress.step();
         });
+    }
+
+    /**
+     * An object's tags, or empty if they can't be read. Without permission to read tags (an older IAM policy), the
+     * rest of the scan stops asking and dates files by folder or storage time.
+     */
+    private Optional<Map<String, String>> tags(String bucket, String key, boolean[] allowed) {
+        try {
+            return Optional.of(storage.tags(bucket, key));
+        } catch (ObjectStorage.NotAllowedException e) {
+            allowed[0] = false;
+            log.warn("{}; files are dated by folder or by when they were stored", e.getMessage());
+        } catch (RuntimeException e) {
+            log.debug("Could not read the tags of {} in {}", key, bucket, e);
+        }
+        return Optional.empty();
+    }
+
+    private Optional<Instant> plausible(Optional<Instant> date) {
+        return date.map(d -> MediaKeys.plausibleFileDate(d, clock.instant()));
     }
 
     /** Regular files below {@code root}, skipping hidden files and folders and NAS thumbnail folders. */

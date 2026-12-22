@@ -200,6 +200,21 @@ public class S3ObjectStorage implements ObjectStorage {
     }
 
     @Override
+    public Map<String, String> tags(String sourceBucket, String key) {
+        try {
+            return client.getObjectTagging(b -> b.bucket(sourceBucket).key(key)).tagSet().stream()
+                    .collect(java.util.stream.Collectors.toMap(
+                            software.amazon.awssdk.services.s3.model.Tag::key,
+                            software.amazon.awssdk.services.s3.model.Tag::value, (a, b) -> a));
+        } catch (S3Exception e) {
+            if (e.statusCode() == 403) {
+                throw new NotAllowedException("Not allowed to read the tags of objects in " + sourceBucket);
+            }
+            throw e;
+        }
+    }
+
+    @Override
     public String bucket() {
         return bucket;
     }

@@ -103,7 +103,7 @@ Validation errors (400) add `fields`:
 | `UserRole` | `USER`, `ADMIN` |
 | `MediaType` | `PHOTO`, `VIDEO` |
 | `MediaStatus` | `UPLOADING` (bytes not all sent), `IMPORTING` (a scan import is copying the file in), `PROCESSING` (thumbnails being made), `READY`, `FAILED` (original kept, no thumbnails; see `processingError`) |
-| `TakenAtSource` | `EXIF` (the file's own capture time), `FILE_MTIME` (the file's last-modified time), `UPLOAD` (upload time), `MANUAL` (set by the owner) |
+| `TakenAtSource` | `EXIF` (the file's own capture time), `FILE_MTIME` (the file's last-modified time), `FOLDER` (noon of the day in an imported file's `year=/month=/day=` folders), `UPLOAD` (upload time), `MANUAL` (set by the owner) |
 
 ---
 
@@ -533,6 +533,13 @@ All endpoints are ADMIN only.
   upload; the file's modification time is the capture time when it has no EXIF date. If the file changed since the
   scan, or the copy fails for good, the item is removed again and the scan item gets `importStatus` `FAILED` with
   the reason (e.g. `"The file changed since it was scanned; scan again"`).
+- **Dates**: an imported photo or video keeps its own capture date (EXIF, video tags). Without one it gets the item's
+  `takenAt`, shown in the report before importing. `takenAtSource`: `FILE_MTIME` (LOCAL, BROWSER: the file's
+  last-modified time); for S3, first `MTIME_TAG` (an object tag `modification_time` or `mtime` holding the file's
+  original modification time: `2018-12-25 07:10:43` in the household time zone, ISO 8601, or Unix seconds), then
+  `FOLDER` (noon of the day in `year=YYYY/month=MM/day=DD/` folders, household time zone), then `STORED` (when the
+  object was written to S3). Reading tags needs `s3:GetObjectTagging` on the source bucket; without it tags are
+  skipped. Implausible dates (future, before 1826) are dropped.
 - **Browser upload**: starts an upload of a NEW item for the target owner (409 if the file is in the library by
   now; 400 `"Only new files are imported"`, `"This file has already been imported"`,
   `"This file is already being imported"`). The admin PUTs the parts and completes it at `/uploads/{mediaId}/complete`
@@ -540,7 +547,7 @@ All endpoints are ADMIN only.
 - **Delete**: 400 `"Cancel the scan before deleting it"` while running, 400 `"Wait until this scan's imports have
   finished"` while imports are queued. Deleting a scan never touches the library or the source.
 - **CSV**: columns `path,size_bytes,last_modified,sha256,classification,matched_media_id,matched_path,import_status,
-  imported_media_id,error,matched_in_trash`; cells starting with `= + - @` are prefixed with `'` so spreadsheets don't run them.
+  imported_media_id,error,matched_in_trash,taken_at,taken_at_source`; cells starting with `= + - @` are prefixed with `'` so spreadsheets don't run them.
 
 **`Scan`**:
 
@@ -565,6 +572,7 @@ walk has counted the files; poll while `RUNNING`.
 {
   "items": [ {
     "id": 91, "path": "2019/sunset copy.jpg", "sizeBytes": 2483112, "lastModified": "2019-08-01T19:30:00Z",
+    "takenAt": "2019-08-01T19:30:00Z", "takenAtSource": "FILE_MTIME",
     "sha256": "9f86…", "classification": "DUPLICATE_IN_SCAN", "matchedMediaId": null, "matchedInTrash": false,
     "matchedItemId": 88, "matchedPath": "2019/sunset.jpg",
     "importStatus": "NONE", "importedMediaId": null, "error": null

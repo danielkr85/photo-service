@@ -1,5 +1,8 @@
 package com.narvalo.photoservice.scanning;
 
+import com.narvalo.photoservice.entity.ScanDateSource;
+import com.narvalo.photoservice.service.MediaKeys;
+
 import com.narvalo.photoservice.entity.Media;
 import com.narvalo.photoservice.entity.MediaStatus;
 import com.narvalo.photoservice.entity.Scan;
@@ -36,8 +39,18 @@ public class ScanRecorder {
     private final MediaRepository mediaRepository;
     private final Clock clock;
 
-    /** A file as found: {@code sha256} null for unsupported or unreadable files, {@code error} for the latter. */
-    public record Candidate(String path, long size, Instant lastModified, String sha256, String error) { }
+    /**
+     * A file as found: {@code sha256} null for unsupported or unreadable files, {@code error} for the latter.
+     * {@code takenAt} is its date for when the file has none of its own.
+     */
+    public record Candidate(String path, long size, Instant lastModified, String sha256, String error,
+            Instant takenAt, ScanDateSource takenAtSource) {
+
+        /** A file dated by its last-modified time (LOCAL and BROWSER scans). */
+        public Candidate(String path, long size, Instant lastModified, String sha256, String error) {
+            this(path, size, lastModified, sha256, error, lastModified, ScanDateSource.FILE_MTIME);
+        }
+    }
 
     /** Whether a path names a photo or video the library accepts (so it is worth hashing). */
     public static boolean supported(String path) {
@@ -50,11 +63,14 @@ public class ScanRecorder {
      */
     @Transactional
     public ScanItem record(long scanId, Candidate c) {
+        Instant takenAt = MediaKeys.plausibleFileDate(c.takenAt(), now());
         ScanItem.ScanItemBuilder item = ScanItem.builder()
                 .scanId(scanId)
                 .path(c.path())
                 .sizeBytes(c.size())
                 .lastModified(c.lastModified() != null ? c.lastModified().truncatedTo(ChronoUnit.MICROS) : null)
+                .takenAt(takenAt)
+                .takenAtSource(takenAt != null ? c.takenAtSource() : null)
                 .sha256(c.sha256())
                 .createdAt(now());
         if (c.error() != null) {

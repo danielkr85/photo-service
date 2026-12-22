@@ -33,6 +33,14 @@ public class ScanItem {
     @Column(name = "last_modified")
     private Instant lastModified;
 
+    /** The capture time the file gets if it has no date of its own (see {@link ScanDateSource}). */
+    @Column(name = "taken_at")
+    private Instant takenAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "taken_at_source")
+    private ScanDateSource takenAtSource;
+
     @Column(name = "sha256")
     private String sha256;
 
@@ -63,13 +71,16 @@ public class ScanItem {
     private Instant createdAt;
 
     @Builder
-    public ScanItem(Long scanId, String path, long sizeBytes, Instant lastModified, String sha256,
+    public ScanItem(Long scanId, String path, long sizeBytes, Instant lastModified, Instant takenAt,
+            ScanDateSource takenAtSource, String sha256,
             ScanClassification classification, UUID matchedMediaId, Long matchedItemId, String error,
             Instant createdAt) {
         this.scanId = scanId;
         this.path = path;
         this.sizeBytes = sizeBytes;
         this.lastModified = lastModified;
+        this.takenAt = takenAt;
+        this.takenAtSource = takenAtSource;
         this.sha256 = sha256;
         this.classification = classification;
         this.matchedMediaId = matchedMediaId;

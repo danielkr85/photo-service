@@ -64,7 +64,9 @@ entity/ exception/ mapper/ repository/ security/ service/`, plus `storage/` (S3 
 - **Scans** (`scans`, `scan_items`): admin-only. LOCAL (below `app.processing.import-root`, checked by
   `ImportPaths`) and S3 scans walk on a virtual thread per scan (`ScanWalker`, started after commit; `await(id)`
   in tests); BROWSER scans receive hashed items in batches (scan row locked per batch). Items are classified NEW /
-  IN_LIBRARY / DUPLICATE_IN_SCAN / UNSUPPORTED / ERROR by SHA-256. Import: LOCAL/S3 create `IMPORTING` media + an
+  IN_LIBRARY / DUPLICATE_IN_SCAN / UNSUPPORTED / ERROR by SHA-256. Each item carries the date an imported file gets
+  without its own (`ScanDateSource`; S3: `modification_time` tag → `year=/month=/day=` folder → stored time, see
+  `CaptureDates`). Import: LOCAL/S3 create `IMPORTING` media + an
   IMPORT job (the processor copies the file in, re-checks the hash, then processes); BROWSER items are uploaded by
   the admin for the target owner (`UploadService.startUploadFor`). Sources are never written to.
 - **Presigned GETs** are cached in `S3ObjectStorage` and reused until a quarter of their TTL is left, so URLs
