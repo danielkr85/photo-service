@@ -250,6 +250,9 @@ public class S3ObjectStorage implements ObjectStorage {
             client.copyObject(b -> b.sourceBucket(sourceBucket).sourceKey(sourceKey)
                     .destinationBucket(bucket).destinationKey(key)
                     .metadataDirective(software.amazon.awssdk.services.s3.model.MetadataDirective.REPLACE)
+                    // Leave the source's tags behind: copying them needs s3:PutObjectTagging, which the service
+                    // doesn't have, and the scan has already read the date they hold.
+                    .taggingDirective(software.amazon.awssdk.services.s3.model.TaggingDirective.REPLACE)
                     .contentType(contentType).cacheControl(IMMUTABLE));
             return;
         }

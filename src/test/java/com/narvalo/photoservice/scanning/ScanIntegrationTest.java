@@ -77,6 +77,7 @@ class ScanIntegrationTest {
     @Autowired private ScanWalker walker;
     @Autowired private ProcessingProperties properties;
     @Autowired private S3Client s3;
+    @Autowired private com.narvalo.photoservice.storage.StorageProperties storageProperties;
     @Autowired private com.narvalo.photoservice.processing.JobService jobService;
     @Autowired private com.narvalo.photoservice.processing.VideoTools videoTools;
     @Autowired private com.narvalo.photoservice.repository.MediaDerivativeRepository derivativeRepository;
@@ -423,6 +424,9 @@ class ScanIntegrationTest {
                 .collect(Collectors.toMap(Media::getOriginalFilename, m -> m));
         assertThat(media.get("tagged.jpg").getTakenAt()).isEqualTo(savedTime);
         assertThat(media.get("tagged.jpg").getTakenAtSource()).isEqualTo(TakenAtSource.FILE_MTIME);
+        // The copy leaves the source's tags behind (copying them would need s3:PutObjectTagging).
+        assertThat(s3.getObjectTagging(b -> b.bucket(storageProperties.bucket())
+                .key(media.get("tagged.jpg").getOriginalKey())).tagSet()).isEmpty();
         assertThat(media.get("folder.jpg").getTakenAt()).isEqualTo(folderDay);
         assertThat(media.get("folder.jpg").getTakenAtSource()).isEqualTo(TakenAtSource.FOLDER);
         assertThat(media.get("plain.jpg").getTakenAtSource()).isEqualTo(TakenAtSource.FILE_MTIME);
