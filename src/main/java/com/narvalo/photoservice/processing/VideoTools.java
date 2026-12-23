@@ -4,7 +4,6 @@ import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -14,6 +13,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -45,17 +45,34 @@ public class VideoTools {
     }
 
     public VideoInfo probe(Path file) throws Exception {
+        return probe(file, note -> { });
+    }
+
+    /**
+     * Reads the video's streams and tags. ffprobe often warns about harmless oddities (a missing chapter track, an
+     * unknown atom) while reading the file fine: those go to {@code notes}, not into a failure.
+     */
+    public VideoInfo probe(Path file, Consumer<String> notes) throws Exception {
         requireAvailable();
         ExternalCommand.Result result = ExternalCommand.run(List.of(ffprobe, "-v", "error", "-print_format", "json",
                 "-show_format", "-show_streams", file.toString()), Duration.ofMinutes(2));
+        return probeResult(result, notes);
+    }
+
+    static VideoInfo probeResult(ExternalCommand.Result result, Consumer<String> notes)
+            throws UnsupportedMediaException {
         if (!result.ok()) {
-            throw new UnsupportedMediaException("This video can't be read: " + result.summary());
+            throw new UnsupportedMediaException("This video can't be read: " + result.summary(), result.detail());
+        }
+        if (!result.errors().isBlank()) {
+            notes.accept("ffprobe: " + result.summary());
         }
         JsonNode root;
         try {
             root = JSON.readTree(result.output());
         } catch (Exception e) {
-            throw new UnsupportedMediaException("This video can't be read");
+            throw new UnsupportedMediaException("This video can't be read",
+                    "ffprobe's output isn't valid JSON (" + e.getMessage() + ")\n" + result.detail());
         }
         return parse(root);
     }
@@ -115,7 +132,7 @@ public class VideoTools {
                 "-ss", String.format(Locale.ROOT, "%.3f", at), "-i", video.toString(),
                 "-frames:v", "1", "-q:v", "2", out.toString()), Duration.ofMinutes(2));
         if (!result.ok() || !Files.exists(out) || Files.size(out) == 0) {
-            throw new IOException("Could not extract a frame: " + result.summary());
+            throw new ToolFailedException("Could not extract a frame: " + result.summary(), result.detail());
         }
         return out;
     }
@@ -137,7 +154,7 @@ public class VideoTools {
         Duration timeout = Duration.ofMinutes(Math.max(15, durationMinutes * 6));
         ExternalCommand.Result result = ExternalCommand.run(command, timeout);
         if (!result.ok() || !Files.exists(out) || Files.size(out) == 0) {
-            throw new IOException("Could not convert the video: " + result.summary());
+            throw new ToolFailedException("Could not convert the video: " + result.summary(), result.detail());
         }
         return out;
     }

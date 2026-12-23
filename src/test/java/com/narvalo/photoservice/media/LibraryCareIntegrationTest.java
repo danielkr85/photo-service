@@ -19,10 +19,12 @@ import com.narvalo.photoservice.repository.ProcessingJobRepository;
 import com.narvalo.photoservice.repository.UserRepository;
 import com.narvalo.photoservice.security.TestDatabase;
 import com.narvalo.photoservice.storage.ObjectStorage;
+import com.narvalo.photoservice.usage.UsageMeter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
@@ -77,6 +79,8 @@ class LibraryCareIntegrationTest {
     @Autowired private ProcessingWorker worker;
     @Autowired private TrashPurger purger;
     @Autowired private ObjectStorage storage;
+    @Autowired private UsageMeter usageMeter;
+    @Autowired private JdbcTemplate jdbc;
 
     private MockMvc mockMvc;
     private User alice;
@@ -196,12 +200,69 @@ class LibraryCareIntegrationTest {
                 .andExpect(jsonPath("$[2].month").value("2019-01"))
                 .andReturn().getResponse().getContentAsString();
         String july = JsonPath.read(body, "$[1].cursor");
-        call(get("/api/v1/media").param("cursor", july), aliceToken)
-                .andExpect(jsonPath("$.items", hasSize(3)))
-                .andExpect(jsonPath("$.items[0].id").value(lastOfJuly.getId().toString()));
+        assertThat(july).isEqualTo("2022-08-01");
+        call(get("/api/v1/media/days").param("cursor", july), aliceToken)
+                .andExpect(jsonPath("$.days", hasSize(3)))
+                .andExpect(jsonPath("$.days[0].date").value("2022-07-31"))
+                .andExpect(jsonPath("$.days[0].items[0].id").value(lastOfJuly.getId().toString()));
 
         call(get("/api/v1/media/timeline?to=2020-01-01"), aliceToken).andExpect(jsonPath("$", hasSize(1)));
         call(get("/api/v1/media/timeline"), adminToken).andExpect(jsonPath("$", hasSize(4)));
+    }
+
+    @Test
+    void days_countEveryItemShowAStableSample_andPageByDay() throws Exception {
+        List<String> busyDay = new java.util.ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            busyDay.add(saveReady(alice, Instant.parse("2023-05-20T08:00:00Z").plusSeconds(i * 60L)).getId().toString());
+        }
+        Media quiet = saveReady(alice, Instant.parse("2023-05-18T10:00:00Z"));
+        saveReady(alice, Instant.parse("2023-05-01T10:00:00Z"));
+        saveReady(bob, Instant.parse("2023-05-19T10:00:00Z")); // not visible to Alice
+
+        String first = call(get("/api/v1/media/days?days=2&sample=5"), aliceToken)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.days", hasSize(2)))
+                .andExpect(jsonPath("$.days[0].date").value("2023-05-20"))
+                .andExpect(jsonPath("$.days[0].count").value(12))
+                .andExpect(jsonPath("$.days[0].items", hasSize(5)))
+                .andExpect(jsonPath("$.days[1].date").value("2023-05-18"))
+                .andExpect(jsonPath("$.days[1].count").value(1))
+                .andExpect(jsonPath("$.days[1].items[0].id").value(quiet.getId().toString()))
+                .andExpect(jsonPath("$.nextCursor").value("2023-05-18"))
+                .andReturn().getResponse().getContentAsString();
+        List<String> sample = JsonPath.read(first, "$.days[0].items[*].id");
+        List<String> takenAt = JsonPath.read(first, "$.days[0].items[*].takenAt");
+        assertThat(busyDay).containsAll(sample);
+        assertThat(takenAt).isSortedAccordingTo(java.util.Comparator.reverseOrder()); // shown newest first
+        // The same sample every time, so browsers reuse the thumbnails.
+        String again = call(get("/api/v1/media/days?days=2&sample=5"), aliceToken)
+                .andReturn().getResponse().getContentAsString();
+        assertThat(JsonPath.<List<String>>read(again, "$.days[0].items[*].id")).isEqualTo(sample);
+
+        call(get("/api/v1/media/days?days=2&sample=5&cursor=2023-05-18"), aliceToken)
+                .andExpect(jsonPath("$.days", hasSize(1)))
+                .andExpect(jsonPath("$.days[0].date").value("2023-05-01"))
+                .andExpect(jsonPath("$.nextCursor").doesNotExist());
+        // Filters apply; a whole day is the listing with from = to = that day.
+        call(get("/api/v1/media/days?type=VIDEO"), aliceToken).andExpect(jsonPath("$.days", hasSize(0)));
+        call(get("/api/v1/media?from=2023-05-20&to=2023-05-20&size=100"), aliceToken)
+                .andExpect(jsonPath("$.items", hasSize(12)));
+        call(get("/api/v1/media/days?days=0"), aliceToken).andExpect(status().isBadRequest());
+        call(get("/api/v1/media/days?cursor=yesterday"), aliceToken).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void summaries_refreshManyItemsAtOnce_leavingOutWhatTheCallerCantSee() throws Exception {
+        Media mine = saveReady(alice, Instant.parse("2023-01-01T00:00:00Z"));
+        Media bobs = saveReady(bob, Instant.parse("2023-01-02T00:00:00Z"));
+        call(get("/api/v1/media/summaries").param("ids", mine.getId() + "," + bobs.getId()), aliceToken)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].id").value(mine.getId().toString()))
+                .andExpect(jsonPath("$[0].status").value("READY"));
+        call(get("/api/v1/media/summaries").param("ids", "not-a-uuid"), aliceToken)
+                .andExpect(status().isBadRequest());
     }
 
     @Test
@@ -247,12 +308,30 @@ class LibraryCareIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         Number jobId = JsonPath.read(body, "$.items[0].id");
 
+        // The details say where and why it failed, attempt by attempt.
+        call(get("/api/v1/admin/jobs/" + jobId), aliceToken).andExpect(status().isForbidden());
+        call(get("/api/v1/admin/jobs/" + jobId), adminToken)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.originalFilename").value("broken.jpg"))
+                .andExpect(jsonPath("$.mediaType").value("PHOTO"))
+                .andExpect(jsonPath("$.sizeBytes").value(21))
+                .andExpect(jsonPath("$.status").value("FAILED"))
+                .andExpect(jsonPath("$.history", hasSize(1)))
+                .andExpect(jsonPath("$.history[0].attempt").value(1))
+                .andExpect(jsonPath("$.history[0].outcome").value("FAILED"))
+                .andExpect(jsonPath("$.history[0].stage").isString())
+                .andExpect(jsonPath("$.history[0].error").isString())
+                .andExpect(jsonPath("$.history[0].timings.download").isNumber())
+                .andExpect(jsonPath("$.history[0].bytesDownloaded").value(21));
+        call(get("/api/v1/admin/jobs/999999"), adminToken).andExpect(status().isNotFound());
+
         call(post("/api/v1/admin/jobs/" + jobId + "/retry"), adminToken).andExpect(status().isNoContent());
         call(post("/api/v1/admin/jobs/" + jobId + "/retry"), adminToken).andExpect(status().isBadRequest());
         assertThat(jobRepository.findById(jobId.longValue()).orElseThrow().getStatus()).isEqualTo(JobStatus.PENDING);
         call(get("/api/v1/media/" + id), aliceToken).andExpect(jsonPath("$.status").value("PROCESSING"));
 
         worker.drain(); // still broken
+        call(get("/api/v1/admin/jobs/" + jobId), adminToken).andExpect(jsonPath("$.history", hasSize(2)));
         call(post("/api/v1/admin/jobs/retry"), adminToken).andExpect(jsonPath("$.updated").value(1));
         worker.drain();
         // Once it is in the trash there is nothing left to fix.
@@ -260,6 +339,76 @@ class LibraryCareIntegrationTest {
         call(get("/api/v1/admin/jobs"), adminToken)
                 .andExpect(jsonPath("$.items", hasSize(0)))
                 .andExpect(jsonPath("$.counts.FAILED").value(0));
+    }
+
+    @Test
+    void processedUpload_recordsTimings_statistics_andCloudUsage() throws Exception {
+        usageMeter.flush();
+        jdbc.update("delete from usage_daily");
+        byte[] bytes = picture(7, 1200, 800);
+        String id = upload(aliceToken, "timed.jpg", bytes);
+        worker.drain();
+
+        Number jobId = JsonPath.read(call(get("/api/v1/admin/jobs?status=DONE"), adminToken)
+                .andReturn().getResponse().getContentAsString(), "$.items[0].id");
+        call(get("/api/v1/admin/jobs/" + jobId), adminToken)
+                .andExpect(jsonPath("$.mediaId").value(id))
+                .andExpect(jsonPath("$.history", hasSize(1)))
+                .andExpect(jsonPath("$.history[0].outcome").value("DONE"))
+                .andExpect(jsonPath("$.history[0].error").doesNotExist())
+                .andExpect(jsonPath("$.history[0].timings.download").isNumber())
+                .andExpect(jsonPath("$.history[0].timings.resize").isNumber())
+                .andExpect(jsonPath("$.history[0].timings.upload").isNumber())
+                .andExpect(jsonPath("$.history[0].bytesDownloaded").value(bytes.length))
+                .andExpect(jsonPath("$.history[0].bytesUploaded").value(org.hamcrest.Matchers.greaterThan(0)));
+
+        call(get("/api/v1/admin/jobs/stats"), aliceToken).andExpect(status().isForbidden());
+        call(get("/api/v1/admin/jobs/stats"), adminToken)
+                .andExpect(jsonPath("$.doneLastHour").value(1))
+                .andExpect(jsonPath("$.pending").value(0))
+                .andExpect(jsonPath("$.byType[0].type").value("PHOTO"))
+                .andExpect(jsonPath("$.byType[0].count").value(1))
+                .andExpect(jsonPath("$.averageStageMs.download").isNumber())
+                .andExpect(jsonPath("$.etaMinutes").value(0));
+
+        call(get("/api/v1/admin/usage"), aliceToken).andExpect(status().isForbidden());
+        call(get("/api/v1/admin/usage"), adminToken)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.storage.originals.count").value(1))
+                .andExpect(jsonPath("$.storage.originals.bytes").value(bytes.length))
+                .andExpect(jsonPath("$.storage.derivatives.count").value(2))
+                .andExpect(jsonPath("$.periods[0].label").value("This month"))
+                .andExpect(jsonPath("$.periods[0].browserUploadParts").value(1))
+                .andExpect(jsonPath("$.periods[0].browserUploadedBytes").value(bytes.length))
+                // create + complete the upload, two derivative PUTs
+                .andExpect(jsonPath("$.periods[0].writeRequests").value(org.hamcrest.Matchers.greaterThanOrEqualTo(4)))
+                .andExpect(jsonPath("$.periods[0].readRequests").value(org.hamcrest.Matchers.greaterThanOrEqualTo(2)))
+                .andExpect(jsonPath("$.periods[0].downloadedBytes").value(org.hamcrest.Matchers.greaterThanOrEqualTo(bytes.length)))
+                .andExpect(jsonPath("$.periods[0].transferCost").value(0.0))
+                .andExpect(jsonPath("$.days", hasSize(30)))
+                .andExpect(jsonPath("$.prices.freeTransferGb").value(100.0))
+                .andExpect(jsonPath("$.prices.custom").value(false));
+
+        // Admins correct the prices; estimates follow at once, and a reset goes back to the configured ones.
+        String prices = "{\"storagePerGbMonth\":0.0125,\"writePer1000\":1000,\"readPer1000\":0.0004,"
+                + "\"transferOutPerGb\":0.09,\"freeTransferGb\":0}";
+        call(put("/api/v1/admin/usage/prices"), aliceToken, prices).andExpect(status().isForbidden());
+        call(put("/api/v1/admin/usage/prices"), adminToken, prices.replace("0.0125", "-1"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fields[0].field").value("storagePerGbMonth"));
+        call(put("/api/v1/admin/usage/prices"), adminToken, prices)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.prices.custom").value(true))
+                .andExpect(jsonPath("$.prices.storagePerGbMonth").value(0.0125))
+                .andExpect(jsonPath("$.prices.updatedAt").isString())
+                .andExpect(jsonPath("$.defaults.storagePerGbMonth").value(0.023))
+                .andExpect(jsonPath("$.periods[0].requestCost").value(org.hamcrest.Matchers.greaterThan(1.0)))
+                .andExpect(jsonPath("$.periods[0].transferCost").value(org.hamcrest.Matchers.greaterThanOrEqualTo(0.0)));
+        call(get("/api/v1/admin/usage"), adminToken).andExpect(jsonPath("$.prices.custom").value(true));
+        call(delete("/api/v1/admin/usage/prices"), adminToken)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.prices.custom").value(false))
+                .andExpect(jsonPath("$.prices.storagePerGbMonth").value(0.023));
     }
 
     @Test

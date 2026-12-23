@@ -30,5 +30,10 @@ public record ScanResponseDto(
 
     public record Owner(Long id, String displayName) { }
 
-    public record Imports(long queued, long imported, long failed) { }
+    /**
+     * {@code queued}: on their way in; {@code uploading} of those still wait for (or are in) the browser's upload,
+     * the rest wait for processing. {@code withoutPreview}: imported, in the library, but processing failed (see
+     * the item's error and the failed jobs).
+     */
+    public record Imports(long queued, long uploading, long imported, long withoutPreview, long failed) { }
 }

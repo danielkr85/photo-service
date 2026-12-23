@@ -284,6 +284,9 @@ class ScanIntegrationTest {
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         String mediaId = JsonPath.read(start, "$.mediaId");
+        call(get("/api/v1/admin/scans/" + scanId), adminToken)
+                .andExpect(jsonPath("$.imports.queued").value(1))
+                .andExpect(jsonPath("$.imports.uploading").value(1));
         String etag = putPart(JsonPath.read(start, "$.parts[0].url"), lake);
         // Alice will own it, but the admin uploading it completes it.
         call(post("/api/v1/uploads/" + mediaId + "/complete"), adminToken,
@@ -291,7 +294,14 @@ class ScanIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.owner.displayName").value("Alice"))
                 .andExpect(jsonPath("$.originalFilename").value("lake.jpg"));
+        // Uploaded, waiting for processing.
+        call(get("/api/v1/admin/scans/" + scanId), adminToken)
+                .andExpect(jsonPath("$.imports.queued").value(1))
+                .andExpect(jsonPath("$.imports.uploading").value(0));
         assertThat(worker.drain()).isEqualTo(1);
+        call(get("/api/v1/admin/scans/" + scanId), adminToken)
+                .andExpect(jsonPath("$.imports.imported").value(1))
+                .andExpect(jsonPath("$.imports.withoutPreview").value(0));
 
         assertThat(items(scanId).get("2020/lake.jpg"))
                 .containsEntry("importStatus", "IMPORTED")

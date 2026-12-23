@@ -20,7 +20,8 @@ Controller → Service (interface + `service/impl`) → Repository; entities nev
 `mapper/` build DTOs). Same package layout as finances-service: `config/ controller/ dto/{request,response}/
 entity/ exception/ mapper/ repository/ security/ service/`, plus `storage/` (S3 behind `ObjectStorage`),
 `processing/` (job queue, worker, metadata, image resizing, `VideoTools`, `ExternalCommand`) and `scanning/`
-(`ScanWalker` background walks, `ScanRecorder` classification). New DTOs are records.
+(`ScanWalker` background walks, `ScanRecorder` classification) and `usage/` (`UsageMeter`, the S3 request
+interceptor). New DTOs are records.
 
 ## Domain (so far)
 - **User**: copied from finances (email lower-cased + unique, BCrypt `passwordHash` nullable for Google-only users,
@@ -45,10 +46,13 @@ entity/ exception/ mapper/ repository/ security/ service/`, plus `storage/` (S3 
   (hourly) removes items after `app.processing.trash-retention`: S3 objects first, then the row, under a row lock.
   A trashed file still blocks duplicates (unique `sha256`); scans flag such matches with `matchedInTrash` so nobody
   deletes the last copy.
-- **Timeline / facets**: `MediaStatistics` (Criteria aggregates over the same `Specification` as the listing). Each
-  month carries a normal paging cursor.
-- **Similar photos**: `PerceptualHash` (dHash of the thumbnail, stored in `media.dhash`) compared pairwise in memory by
-  `SimilarPhotoServiceImpl`; null for videos and plain pictures.
+- **Days / timeline / facets**: `MediaStatistics` (Criteria aggregates over the same `Specification` as the listing).
+  `GET /media/days` pages by day (cursor = a `yyyy-MM-dd`, older days only): per day the count and a stable sample
+  ordered by `md5(uuid_send(id))` (the same every call, so browsers keep the thumbnails cached). A timeline month's
+  cursor is a day cursor. `GET /media/summaries?ids=` refreshes up to 100 items in one call.
+- **Similar photos**: `PerceptualHash` (dHash of the thumbnail, stored in `media.dhash`), grouped in memory by
+  `SimilarPhotoServiceImpl`: photos are bucketed by each of `distance + 1` hash slices and only bucket-mates are
+  compared (pigeonhole: same result as all pairs, `SimilarPhotoServiceImplTest` proves it); null for videos.
 - **RAW** (`MediaFormats.isRaw`): shown through the largest embedded JPEG (`RawPreview` scans for JPEG markers), always
   resized with `JavaImageResizer` so the RAW file's orientation is applied.
 - **Uploads**: `POST /uploads` → presigned multipart part URLs (16 MiB parts) → browser PUTs to S3 →
@@ -58,9 +62,14 @@ entity/ exception/ mapper/ repository/ security/ service/`, plus `storage/` (S3 
   (`MetadataReader`), resize (`VipsImageResizer` when `vipsthumbnail` is on the PATH, i.e. in Docker;
   `JavaImageResizer` fallback for JPEG/PNG/GIF/BMP on Windows), upload, `JobService.finish`. `JobService` holds
   the short transactions; no transaction spans I/O. Retryable failures back off (attempts² minutes) up to
-  `maxAttempts`; `UnsupportedMediaException`/checksum mismatch fail at once. Videos: `VideoTools` runs ffprobe
+  `maxAttempts`; `UnsupportedMediaException`/checksum mismatch fail at once. Every attempt is recorded in `job_attempts`
+  (outcome, failing stage, tool detail, per-stage timings from `JobTrace`, bytes) for `GET /admin/jobs/{id}` and
+  `/admin/jobs/stats`; a finished job logs one line with its stage timings. Videos: `VideoTools` runs ffprobe
   (metadata, rotation), ffmpeg (poster frame → THUMB/PREVIEW via the resizer, and a PLAYBACK copy unless
-  `VideoInfo.browserSafe`). External tools run through `ExternalCommand` (timeouts, output to a temp file).
+  `VideoInfo.browserSafe`). External tools run through `ExternalCommand` (timeouts; stdout and stderr in **separate** temp files: ffprobe
+  writes warnings to stderr even when it succeeds, and mixing them broke JSON parsing for every iPhone MOV). Tool
+  failures carry `detail()` (command, exit code, output tail): `ToolFailedException` (retryable) or
+  `UnsupportedMediaException`.
 - **Scans** (`scans`, `scan_items`): admin-only. LOCAL (below `app.processing.import-root`, checked by
   `ImportPaths`) and S3 scans walk on a virtual thread per scan (`ScanWalker`, started after commit; `await(id)`
   in tests); BROWSER scans receive hashed items in batches (scan row locked per batch). Items are classified NEW /
@@ -70,7 +79,11 @@ entity/ exception/ mapper/ repository/ security/ service/`, plus `storage/` (S3 
   IMPORT job (the processor copies the file in, re-checks the hash, then processes); BROWSER items are uploaded by
   the admin for the target owner (`UploadService.startUploadFor`). Sources are never written to.
 - **Presigned GETs** are cached in `S3ObjectStorage` and reused until a quarter of their TTL is left, so URLs
-  stay stable and browsers cache images.
+  stay stable and browsers cache images. Derivative keys get the longer `derivative-presign-ttl` (24 h).
+- **Usage**: `S3UsageInterceptor` (on the S3 client) and `UploadServiceImpl.completeUpload` count requests and bytes
+  in `UsageMeter`, flushed every minute (own transaction) to `usage_daily` (UTC days). Prices for the estimates:
+  `usage_prices` (one row, set by an admin) or `app.usage.*` defaults. Browser GETs straight from S3 are invisible
+  to the service, so they aren't counted.
 
 ## Access control rules (keep to these)
 - Visible = owner, or ADMIN, or the item carries a tag granted to a group the user belongs to. Untagged = private.
@@ -104,7 +117,9 @@ entity/ exception/ mapper/ repository/ security/ service/`, plus `storage/` (S3 
 - Env vars: `APP_JWT_SECRET` (≥ 32 bytes), `APP_CORS_ALLOWED_ORIGINS`, `APP_ADMIN_EMAIL` / `APP_ADMIN_PASSWORD`,
   `APP_GOOGLE_CLIENT_ID`; media: `AWS_REGION`, `APP_S3_BUCKET`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (empty =
   default AWS chain), `APP_S3_ENDPOINT`/`APP_S3_PUBLIC_ENDPOINT`/`APP_S3_PATH_STYLE` (S3-compatible stores),
-  `APP_S3_PRESIGN_TTL` (default 1h), `APP_S3_CREATE_BUCKET`; processing: `APP_PROCESSING_ENABLED`,
+  `APP_S3_PRESIGN_TTL` (default 1h), `APP_S3_DERIVATIVE_PRESIGN_TTL` (default 24h), `APP_S3_CREATE_BUCKET`;
+  usage prices: `APP_PRICE_STORAGE_GB_MONTH`, `APP_PRICE_WRITE_PER_1000`, `APP_PRICE_READ_PER_1000`,
+  `APP_PRICE_TRANSFER_OUT_GB`, `APP_FREE_TRANSFER_GB` (defaults: S3 Standard list prices); processing: `APP_PROCESSING_ENABLED`,
   `APP_PROCESSING_WORKERS`, `APP_PROCESSING_WORK_DIR`, `APP_TIME_ZONE` (zone for EXIF times without offset),
   `APP_TRASH_RETENTION` (default `30d`), `APP_FFMPEG`/`APP_FFPROBE` (default: on the PATH), `APP_IMPORT_ROOT` (default `/import`; set a local folder to
   try server scans on Windows).

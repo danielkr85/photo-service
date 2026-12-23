@@ -18,7 +18,10 @@ import java.time.Duration;
  * @param pathStyle      path-style URLs ({@code endpoint/bucket/key}); required by MinIO
  * @param accessKey      static credentials; empty = the AWS default chain (env, profile, instance role)
  * @param secretKey      see {@code accessKey}
- * @param presignTtl     lifetime of presigned GET/PUT URLs
+ * @param presignTtl     lifetime of presigned PUT URLs and of GET URLs for originals
+ * @param derivativePresignTtl lifetime of GET URLs for thumbnails, previews and playback copies. They never change,
+ *                       and a browser caches them by URL: the longer a URL stays the same, the less is downloaded
+ *                       again. URLs are reused until a quarter of this is left.
  * @param createBucket   create the bucket at startup if missing (MinIO/dev only; never needed on AWS)
  */
 @ConfigurationProperties(prefix = "app.storage")
@@ -31,6 +34,7 @@ public record StorageProperties(
         String accessKey,
         String secretKey,
         Duration presignTtl,
+        Duration derivativePresignTtl,
         boolean createBucket) {
 
     public StorageProperties {
@@ -41,6 +45,12 @@ public record StorageProperties(
         presignTtl = presignTtl != null ? presignTtl : Duration.ofHours(1);
         if (presignTtl.compareTo(Duration.ofMinutes(15)) < 0 || presignTtl.compareTo(Duration.ofDays(7)) > 0) {
             throw new IllegalStateException("app.storage.presign-ttl must be between 15 minutes and 7 days");
+        }
+        derivativePresignTtl = derivativePresignTtl != null ? derivativePresignTtl : Duration.ofHours(24);
+        if (derivativePresignTtl.compareTo(Duration.ofMinutes(15)) < 0
+                || derivativePresignTtl.compareTo(Duration.ofDays(7)) > 0) {
+            throw new IllegalStateException(
+                    "app.storage.derivative-presign-ttl must be between 15 minutes and 7 days");
         }
     }
 

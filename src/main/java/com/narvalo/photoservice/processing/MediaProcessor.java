@@ -14,8 +14,11 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -40,6 +43,7 @@ public class MediaProcessor {
     private final ImageResizer resizer;
     private final VideoTools videoTools;
     private final ProcessingProperties properties;
+    private final Clock clock;
 
     public void run(long jobId) {
         JobService.WorkItem item;
@@ -52,34 +56,66 @@ public class MediaProcessor {
         if (item == null) {
             return;
         }
+        JobTrace trace = new JobTrace(clock.instant());
         Path dir = properties.workDir().resolve("job-" + jobId);
         try {
             Files.createDirectories(dir);
             Path original = dir.resolve("original");
             if (item.kind() == JobKind.IMPORT && item.status() == MediaStatus.IMPORTING) {
-                importOriginal(item, original);
+                importOriginal(item, original, trace);
                 jobService.imported(item.mediaId());
             } else {
+                trace.begin(JobTrace.Stage.DOWNLOAD);
                 storage.download(item.originalKey(), original);
+                trace.downloaded(Files.size(original));
+                trace.begin(JobTrace.Stage.VERIFY);
                 verify(original, item);
             }
-            process(item, original, dir);
+            int derivatives = process(item, original, dir, trace);
+            log.info("Processed {} (job {}, media {}, {} {}, {} derivatives) in {}: {}", item.originalFilename(), jobId,
+                    item.mediaId(), item.type(), megabytes(item.sizeBytes()), derivatives,
+                    JobTrace.seconds(trace.totalMillis()), trace.summary());
         } catch (UnsupportedMediaException | ChecksumMismatchException | IllegalArgumentException e) {
-            jobService.fail(jobId, e.getMessage(), false).ifPresent(this::deleteQuietly);
+            jobService.fail(jobId, e.getMessage(), detailOf(e), false, trace).ifPresent(this::deleteQuietly);
         } catch (Exception e) {
             log.debug("Job {} failed", jobId, e);
-            jobService.fail(jobId, e.getClass().getSimpleName() + ": " + e.getMessage(), true)
+            jobService.fail(jobId, e.getClass().getSimpleName() + ": " + e.getMessage(), detailOf(e), true, trace)
                     .ifPresent(this::deleteQuietly);
         } finally {
             deleteRecursively(dir);
         }
     }
 
+    /** What an admin needs to see why it failed: the tool's own output, or else the exception and its causes. */
+    static String detailOf(Throwable e) {
+        if (e instanceof UnsupportedMediaException u && u.detail() != null) {
+            return u.detail();
+        }
+        if (e instanceof ToolFailedException t && t.detail() != null) {
+            return t.detail();
+        }
+        if (e instanceof ChecksumMismatchException c) {
+            return c.detail;
+        }
+        if (e instanceof UnsupportedMediaException) {
+            return null; // the message says it all
+        }
+        StringWriter text = new StringWriter();
+        e.printStackTrace(new PrintWriter(text));
+        String trace = text.toString();
+        return trace.length() > 6000 ? trace.substring(0, 6000) + "\n…" : trace;
+    }
+
+    private static String megabytes(long bytes) {
+        return String.format(Locale.ROOT, "%.1f MB", bytes / 1_000_000.0);
+    }
+
     /**
      * Puts the scan item's bytes at the media's original key and leaves a verified local copy in {@code target}.
      * Sources are only read, never changed.
      */
-    private void importOriginal(JobService.WorkItem item, Path target) throws Exception {
+    private void importOriginal(JobService.WorkItem item, Path target, JobTrace trace) throws Exception {
+        trace.begin(JobTrace.Stage.COPY);
         JobService.ImportSource source = jobService.importSource(item.scanItemId());
         if (source.source() == ScanSource.LOCAL) {
             Path file = ImportPaths.resolve(properties.importRoot(), source.root(), source.path());
@@ -89,10 +125,15 @@ public class MediaProcessor {
             try (InputStream in = Files.newInputStream(file); OutputStream out = Files.newOutputStream(target)) {
                 requireSame(Hashing.sha256(in, out), item);
             }
+            trace.begin(JobTrace.Stage.UPLOAD);
             storage.upload(item.originalKey(), target, item.mimeType());
+            trace.uploaded(Files.size(target));
         } else if (source.source() == ScanSource.S3) {
             storage.copyFrom(source.bucket(), source.path(), item.originalKey(), item.mimeType());
+            trace.begin(JobTrace.Stage.DOWNLOAD);
             storage.download(item.originalKey(), target);
+            trace.downloaded(Files.size(target));
+            trace.begin(JobTrace.Stage.VERIFY);
             try {
                 verify(target, item);
             } catch (ChecksumMismatchException e) {
@@ -104,16 +145,21 @@ public class MediaProcessor {
         }
     }
 
-    private void process(JobService.WorkItem item, Path original, Path dir) throws Exception {
+    /** @return the number of derivatives made */
+    private int process(JobService.WorkItem item, Path original, Path dir, JobTrace trace) throws Exception {
         if (item.type() == MediaType.VIDEO) {
-            processVideo(item, original, dir);
-            return;
+            return processVideo(item, original, dir, trace);
         }
+        trace.begin(JobTrace.Stage.METADATA);
         PhotoMetadata metadata = MetadataReader.read(original, properties.defaultZone());
         // RAW files are shown through the JPEG the camera embedded. ImageIO always reads that one, and unlike
         // vipsthumbnail it applies the orientation we pass (the embedded JPEG often doesn't carry it itself).
         boolean raw = MediaFormats.isRaw(item.mimeType());
+        if (raw) {
+            trace.begin(JobTrace.Stage.RAW_PREVIEW);
+        }
         Path picture = raw ? RawPreview.extract(original, dir.resolve("embedded.jpg")) : original;
+        trace.begin(JobTrace.Stage.RESIZE);
         String mimeType = raw ? "image/jpeg" : item.mimeType();
         ImageResizer pictureResizer = raw ? RAW_RESIZER : resizer;
         ImageResizer.Dimensions stored = pictureResizer.dimensions(picture, mimeType);
@@ -123,37 +169,51 @@ public class MediaProcessor {
         List<JobService.GeneratedDerivative> derivatives = new ArrayList<>();
         ImageResizer.Resized thumb = pictureResizer.resize(picture, mimeType, dir.resolve("thumb"),
                 properties.thumbSize(), metadata.orientation());
-        derivatives.add(store(item, DerivativeKind.THUMB, thumb));
-        derivatives.add(store(item, DerivativeKind.PREVIEW, pictureResizer.resize(picture, mimeType,
-                dir.resolve("preview"), properties.previewSize(), metadata.orientation())));
-        jobService.finish(item.jobId(), item.mediaId(),
-                MediaFacts.photo(metadata, width, height, hash(pictureResizer, thumb)), derivatives);
+        derivatives.add(store(item, DerivativeKind.THUMB, thumb, trace));
+        trace.begin(JobTrace.Stage.RESIZE);
+        ImageResizer.Resized preview = pictureResizer.resize(picture, mimeType, dir.resolve("preview"),
+                properties.previewSize(), metadata.orientation());
+        derivatives.add(store(item, DerivativeKind.PREVIEW, preview, trace));
+        trace.begin(JobTrace.Stage.RESIZE);
+        Long dhash = hash(pictureResizer, thumb, trace);
+        trace.begin(JobTrace.Stage.SAVE);
+        jobService.finish(item.jobId(), item.mediaId(), MediaFacts.photo(metadata, width, height, dhash), derivatives,
+                trace);
+        return derivatives.size();
     }
 
     /** Only used for the near-duplicate report, so a failure here never fails the photo. */
-    private static Long hash(ImageResizer resizer, ImageResizer.Resized thumb) {
+    private static Long hash(ImageResizer resizer, ImageResizer.Resized thumb, JobTrace trace) {
         try {
             return PerceptualHash.of(resizer.open(thumb.file()));
         } catch (Exception e) {
             log.warn("No perceptual hash: {}", e.getMessage());
+            trace.note("No perceptual hash (similar photos won't find it): " + e.getMessage());
             return null;
         }
     }
 
-    private void processVideo(JobService.WorkItem item, Path original, Path dir) throws Exception {
-        VideoInfo info = videoTools.probe(original);
+    private int processVideo(JobService.WorkItem item, Path original, Path dir, JobTrace trace) throws Exception {
+        trace.begin(JobTrace.Stage.PROBE);
+        VideoInfo info = videoTools.probe(original, trace::note);
         // ffmpeg applies the rotation itself, so the poster is already upright (orientation 1).
+        trace.begin(JobTrace.Stage.POSTER);
         Path poster = videoTools.poster(original, info, dir);
         List<JobService.GeneratedDerivative> derivatives = new ArrayList<>();
+        trace.begin(JobTrace.Stage.RESIZE);
         derivatives.add(store(item, DerivativeKind.THUMB,
-                resizer.resize(poster, "image/jpeg", dir.resolve("thumb"), properties.thumbSize(), 1)));
+                resizer.resize(poster, "image/jpeg", dir.resolve("thumb"), properties.thumbSize(), 1), trace));
+        trace.begin(JobTrace.Stage.RESIZE);
         derivatives.add(store(item, DerivativeKind.PREVIEW,
-                resizer.resize(poster, "image/jpeg", dir.resolve("preview"), properties.previewSize(), 1)));
+                resizer.resize(poster, "image/jpeg", dir.resolve("preview"), properties.previewSize(), 1), trace));
         if (!info.browserSafe(item.extension())) {
+            trace.begin(JobTrace.Stage.TRANSCODE);
             Path playback = videoTools.playbackCopy(original, info, dir);
-            VideoInfo copy = videoTools.probe(playback);
+            VideoInfo copy = videoTools.probe(playback, trace::note);
             String key = "derivatives/" + item.mediaId() + "/playback.mp4";
+            trace.begin(JobTrace.Stage.UPLOAD);
             storage.upload(key, playback, "video/mp4");
+            trace.uploaded(Files.size(playback));
             derivatives.add(new JobService.GeneratedDerivative(DerivativeKind.PLAYBACK, key, "video/mp4",
                     orZero(copy.width()), orZero(copy.height()), Files.size(playback)));
         }
@@ -164,15 +224,19 @@ public class MediaProcessor {
                     facts.cameraMake(), facts.cameraModel(), null, null, null, null, null, facts.latitude(),
                     facts.longitude(), facts.videoCodec(), facts.audioCodec(), null);
         }
-        jobService.finish(item.jobId(), item.mediaId(), facts, derivatives);
+        trace.begin(JobTrace.Stage.SAVE);
+        jobService.finish(item.jobId(), item.mediaId(), facts, derivatives, trace);
+        return derivatives.size();
     }
 
     private JobService.GeneratedDerivative store(JobService.WorkItem item, DerivativeKind kind,
-            ImageResizer.Resized resized) throws IOException {
+            ImageResizer.Resized resized, JobTrace trace) throws IOException {
+        trace.begin(JobTrace.Stage.UPLOAD);
         String name = kind.name().toLowerCase(Locale.ROOT);
         String extension = resized.mimeType().equals("image/webp") ? "webp" : "jpg";
         String key = "derivatives/" + item.mediaId() + "/" + name + "." + extension;
         storage.upload(key, resized.file(), resized.mimeType());
+        trace.uploaded(Files.size(resized.file()));
         return new JobService.GeneratedDerivative(kind, key, resized.mimeType(), resized.width(), resized.height(),
                 Files.size(resized.file()));
     }
@@ -180,7 +244,8 @@ public class MediaProcessor {
     /** The bytes in the bucket must be the file that was hashed before uploading (or when scanning). */
     private static void verify(Path file, JobService.WorkItem item) throws Exception {
         if (Files.size(file) != item.sizeBytes()) {
-            throw new ChecksumMismatchException("The stored file is incomplete");
+            throw new ChecksumMismatchException("The stored file is incomplete",
+                    "expected " + item.sizeBytes() + " bytes, found " + Files.size(file));
         }
         requireSame(Hashing.sha256(file), item);
     }
@@ -189,7 +254,8 @@ public class MediaProcessor {
         if (!sha256.equals(item.sha256())) {
             throw new ChecksumMismatchException(item.kind() == JobKind.IMPORT
                     ? "The file changed since it was scanned; scan again"
-                    : "The uploaded file doesn't match its checksum");
+                    : "The uploaded file doesn't match its checksum",
+                    "expected SHA-256 " + item.sha256() + "\nfound    SHA-256 " + sha256);
         }
     }
 
@@ -218,8 +284,11 @@ public class MediaProcessor {
 
     /** Permanent: re-processing the same bytes gives the same answer. */
     static class ChecksumMismatchException extends Exception {
-        ChecksumMismatchException(String message) {
+        private final String detail;
+
+        ChecksumMismatchException(String message, String detail) {
             super(message);
+            this.detail = detail;
         }
     }
 }

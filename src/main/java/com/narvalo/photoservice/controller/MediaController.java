@@ -8,7 +8,9 @@ import com.narvalo.photoservice.dto.request.MediaUpdateRequestDto;
 import com.narvalo.photoservice.dto.response.BulkTagsResponseDto;
 import com.narvalo.photoservice.dto.response.MediaDetailDto;
 import com.narvalo.photoservice.dto.response.MediaFacetsDto;
+import com.narvalo.photoservice.dto.response.MediaDaysPageDto;
 import com.narvalo.photoservice.dto.response.MediaPageDto;
+import com.narvalo.photoservice.dto.response.MediaSummaryDto;
 import com.narvalo.photoservice.dto.response.TimelineMonthDto;
 import com.narvalo.photoservice.dto.response.UpdatedCountDto;
 import com.narvalo.photoservice.entity.MediaType;
@@ -45,6 +47,20 @@ public class MediaController {
     public ResponseEntity<MediaPageDto> listMedia(@RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "50") int size, Filters filters) {
         return ResponseEntity.ok(mediaService.listMedia(filters.toQuery(cursor, size)));
+    }
+
+    /** The library a day at a time: counts and a stable sample per day. Takes the listing's filters. */
+    @GetMapping("/days")
+    public ResponseEntity<MediaDaysPageDto> listDays(@RequestParam(required = false) String cursor,
+            @RequestParam(defaultValue = "10") int days, @RequestParam(defaultValue = "8") int sample,
+            Filters filters) {
+        return ResponseEntity.ok(mediaService.listDays(filters.toQuery(cursor, 0), days, sample));
+    }
+
+    /** Current summaries of some items, e.g. to refresh those still processing in one request. */
+    @GetMapping("/summaries")
+    public ResponseEntity<List<MediaSummaryDto>> summaries(@RequestParam List<UUID> ids) {
+        return ResponseEntity.ok(mediaService.summaries(ids));
     }
 
     /** Items per month, for jumping to a date. Takes the same filters as the listing. */

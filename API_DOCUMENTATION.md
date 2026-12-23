@@ -334,6 +334,8 @@ The browser sends file bytes **directly to S3** using presigned URLs; the API ne
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/media` | query below | 200 `MediaPage` |
+| GET | `/media/days` | `cursor`, `days`, `sample` + the listing's filters | 200 `MediaDaysPage` |
+| GET | `/media/summaries?ids=a,b,…` | — | 200 `MediaSummary[]` (1–100 ids) |
 | GET | `/media/{id}` | — | 200 `MediaDetail` |
 | PATCH | `/media/{id}` | `{ title?, description?, takenAt? }` | 200 `MediaDetail` (owner) |
 | PUT | `/media/{id}/tags` | `{ tagIds: number[] }` | 200 `MediaDetail` (owner; replaces all tags) |
@@ -364,9 +366,21 @@ parameters are optional and combine with AND:
 Paging is by keyset: items added while scrolling never shift or repeat pages. `nextCursor` is `null` on the last
 page.
 
+**Days** (`GET /media/days`): the library a day at a time, for a grid that shows a few items per day and expands on
+request. `{ days: [ { date, count, items } ], nextCursor }`, newest day first: `date` is `yyyy-MM-dd` in the household
+time zone, `count` how many items match that day, `items` up to `sample` of them (newest first). The sample is
+pseudo-random but **the same on every call** (ordered by a hash of the id), so browsers reuse cached thumbnails.
+`days` is 1–60 (default 10), `sample` 1–50 (default 8). `cursor` is a day: only older days are listed; pass
+`nextCursor` back (null = no older days). A malformed cursor or out-of-range size → 400. To list a whole day, call
+`GET /media` with `from` and `to` set to its `date`.
+
+**Summaries** (`GET /media/summaries`): the current `MediaSummary` of each given item you can see, in no particular
+order; items you can't see, in the trash or still uploading are left out. For refreshing items that are processing
+in one request. More than 100 ids → 400.
+
 **Timeline**: how many of the matching items were taken in each month (`month` is `yyyy-MM` in the household time
-zone), newest first, months without items left out. Passing a month's `cursor` to `GET /media` with the same filters
-lists from that month's newest item on. **Facets**: the camera models among the items you can see.
+zone), newest first, months without items left out. A month's `cursor` is a `GET /media/days` cursor (the first day
+of the next month), so the same filters list days from that month's newest on. **Facets**: the camera models among the items you can see.
 
 **Editing** (owner only; 400 `"This item is in the trash; restore it first"`): `title` (at most 255) and `description` (at most 4000) are replaced each time —
 omitted, `null` or blank clears them. `takenAt` changes only when present and sets `takenAtSource` to `MANUAL`.
@@ -377,7 +391,9 @@ tag can't be both added and removed (400).
 
 **URLs**: `thumbUrl`, `previewUrl` and `originalUrl` are presigned S3 GET URLs. Use them directly in
 `<img>` or as links, **without** an `Authorization` header. They stay the same for a while, so browsers cache the
-images, and are valid until at least `urlsExpireAt`. Fetch the item again for fresh ones. `originalUrl` downloads
+images, and are valid until at least `urlsExpireAt`. Thumbnail, preview and playback URLs live longer
+(`APP_S3_DERIVATIVE_PRESIGN_TTL`, default 24 h) than original ones (`APP_S3_PRESIGN_TTL`, default 1 h): they are what
+grids load in bulk, and a URL that stays the same is a browser cache hit. Fetch the item again for fresh ones. `originalUrl` downloads
 the file under its original name. Thumbnails (longest edge 512 px) and previews (2048 px) are upright and carry no
 metadata (no GPS). They are WebP in production; machines without libvips write JPEG. Before processing finishes
 they are `null`. RAW files are shown through the largest JPEG the camera embedded in them (`width`/`height` are that
@@ -472,6 +488,8 @@ Background processing, ADMIN only. Jobs of trashed items are left out.
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/admin/jobs?status=FAILED&page=0&size=50` | — | 200 `JobPage` (most recently changed first; size 1–200) |
+| GET | `/admin/jobs/stats` | — | 200 `JobStats` |
+| GET | `/admin/jobs/{id}` | — | 200 `JobDetail` (404 if unknown) |
 | POST | `/admin/jobs/{id}/retry` | — | 204 (400 unless it has failed) |
 | POST | `/admin/jobs/retry` | — | 200 `{ updated }` (every failed job) |
 
@@ -481,6 +499,49 @@ the file is copied don't appear here: see the scan's items.
 **`JobPage`**: `{ items, page, size, totalItems, totalPages, counts: { "PENDING": 0, "RUNNING": 0, "FAILED": 2 } }` with
 items `{ id, mediaId, kind (PROCESS | IMPORT), status, attempts, error, originalFilename, ownerName, runAfter,
 updatedAt }`.
+
+**`JobDetail`**: the job's fields plus the file (`mediaId, originalFilename, mediaType, mimeType, sizeBytes,
+mediaStatus, ownerName, inTrash`), where an import came from (`scanId`, `sourcePath`; null otherwise) and
+`history`: every attempt, newest first, `{ attempt, startedAt, finishedAt, outcome (DONE | RETRY | FAILED), stage,
+error, detail, durationMs, timings, bytesDownloaded, bytesUploaded }`. `stage` is where it failed (`COPY`,
+`DOWNLOAD`, `VERIFY`, `METADATA`, `RAW_PREVIEW`, `PROBE`, `POSTER`, `RESIZE`, `TRANSCODE`, `UPLOAD`, `SAVE`);
+`detail` is the failing tool's command, exit code and output (or the exception), followed by any warnings;
+`timings` maps lower-case stage names to milliseconds. A failed import whose file was never copied is deleted with
+its history (see the scan's items).
+
+**`JobStats`**: `{ workers, pending, running, failed, doneLastHour, doneLast24h, failedLast24h, byType: [ { type,
+count, averageMs } ], averageStageMs: { "download": 410, … }, etaMinutes }`. Averages cover the last 24 hours;
+`etaMinutes` is the queue at the last hour's pace (null when nothing finished in the last hour).
+
+---
+
+## Admin usage
+
+Cloud usage and cost estimates, ADMIN only.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/admin/usage` | — | 200 `Usage` |
+| PUT | `/admin/usage/prices` | `{ storagePerGbMonth, writePer1000, readPer1000, transferOutPerGb, freeTransferGb }` | 200 `Usage` |
+| DELETE | `/admin/usage/prices` | — | 200 `Usage` (back to the configured defaults) |
+
+The service counts its own S3 requests and bytes (writes: PUT/copy/multipart; reads: GET/HEAD/list; deletes) and the
+parts browsers upload, per UTC day. Files browsers load straight from S3 (thumbnails, previews, videos, downloads)
+never pass through the service and **aren't counted**; AWS's bill is the real figure.
+
+**`Usage`**: `{ generatedAt, region, storage, periods, days, prices, defaults }`.
+- `storage`: `{ originals, derivatives, trash: { count, bytes }, totalBytes, estimatedMonthlyCost }` from the
+  database.
+- `periods`: this month and last month (UTC), `{ label, from, to, writeRequests, readRequests, deleteRequests,
+  browserUploadParts, downloadedBytes, uploadedBytes, browserUploadedBytes, requestCost, transferCost }`.
+  `transferCost` applies the free allowance, which AWS shares across the whole account.
+- `days`: the last 30 days, `{ day, writeRequests (with browser parts), readRequests, downloadedBytes, uploadedBytes }`.
+- `prices`: what the estimates use, in USD, plus `custom` (an admin set them, on `updatedAt`); `defaults`: the
+  configured ones (`APP_PRICE_STORAGE_GB_MONTH`, `APP_PRICE_WRITE_PER_1000`, `APP_PRICE_READ_PER_1000`,
+  `APP_PRICE_TRANSFER_OUT_GB`, `APP_FREE_TRANSFER_GB`; S3 Standard list prices). A GB is 2^30 bytes.
+
+Saving prices: every field is required, 0 or more (400 with `fields` otherwise); they replace the previous ones as a
+whole.
 
 ---
 
@@ -558,13 +619,15 @@ All endpoints are ADMIN only.
   "filesFound": 1532, "filesProcessed": 1532,
   "classifications": { "NEW": 410, "IN_LIBRARY": 980, "DUPLICATE_IN_SCAN": 97, "UNSUPPORTED": 44, "ERROR": 1 },
   "newBytes": 2147483648,
-  "imports": { "queued": 0, "imported": 410, "failed": 0 },
+  "imports": { "queued": 0, "uploading": 0, "imported": 410, "withoutPreview": 0, "failed": 0 },
   "error": null, "startedAt": "2026-12-19T14:00:00Z", "finishedAt": "2026-12-19T14:20:31Z"
 }
 ```
 
 `status`: `RUNNING`, `COMPLETED`, `FAILED` (`error` says why), `CANCELLED`. `filesFound` is known once a LOCAL/S3
-walk has counted the files; poll while `RUNNING`.
+walk has counted the files; poll while `RUNNING`. `imports`: `queued` items not yet in the library, of which
+`uploading` are browser-scan files still being sent; `imported` items in the library, of which `withoutPreview` are
+still processing or failed processing (see [Admin jobs](#admin-jobs)); `failed` imports.
 
 **`ScanItemPage`**:
 

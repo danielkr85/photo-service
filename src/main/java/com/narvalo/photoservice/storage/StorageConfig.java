@@ -1,5 +1,7 @@
 package com.narvalo.photoservice.storage;
 
+import com.narvalo.photoservice.usage.S3UsageInterceptor;
+import com.narvalo.photoservice.usage.UsageMeter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -23,8 +25,9 @@ import java.time.Clock;
 public class StorageConfig {
 
     @Bean(destroyMethod = "close")
-    public S3Client s3Client(StorageProperties properties) {
+    public S3Client s3Client(StorageProperties properties, UsageMeter usageMeter) {
         var builder = S3Client.builder()
+                .overrideConfiguration(c -> c.addExecutionInterceptor(new S3UsageInterceptor(usageMeter)))
                 .region(Region.of(properties.region()))
                 .credentialsProvider(credentials(properties))
                 .forcePathStyle(properties.pathStyle());

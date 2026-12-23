@@ -5,6 +5,8 @@ import com.narvalo.photoservice.dto.request.MediaQuery;
 import com.narvalo.photoservice.dto.request.MediaTagsRequestDto;
 import com.narvalo.photoservice.dto.request.MediaUpdateRequestDto;
 import com.narvalo.photoservice.dto.response.BulkTagsResponseDto;
+import com.narvalo.photoservice.dto.response.MediaDayDto;
+import com.narvalo.photoservice.dto.response.MediaDaysPageDto;
 import com.narvalo.photoservice.dto.response.MediaDetailDto;
 import com.narvalo.photoservice.dto.response.MediaFacetsDto;
 import com.narvalo.photoservice.dto.response.MediaPageDto;
@@ -29,8 +31,8 @@ import com.narvalo.photoservice.repository.UserRepository;
 import com.narvalo.photoservice.security.CurrentUser;
 import com.narvalo.photoservice.security.MediaAccessGuard;
 import com.narvalo.photoservice.service.MediaService;
-import com.narvalo.photoservice.storage.ObjectStorage;
 import com.narvalo.photoservice.storage.ObjectStorage.PresignedUrl;
+import com.narvalo.photoservice.storage.ObjectStorage;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Sort;
@@ -42,11 +44,14 @@ import org.springframework.util.StringUtils;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -63,7 +68,8 @@ import static com.narvalo.photoservice.repository.MediaSpecifications.*;
 public class MediaServiceImpl implements MediaService {
 
     static final int MAX_PAGE_SIZE = 100;
-    private static final UUID LOWEST_ID = new UUID(0, 0);
+    static final int MAX_DAYS = 60;
+    static final int MAX_SAMPLE = 50;
     private static final Sort NEWEST_FIRST = Sort.by(Sort.Order.desc("takenAt"), Sort.Order.desc("id"));
 
     private final MediaRepository mediaRepository;
@@ -92,13 +98,79 @@ public class MediaServiceImpl implements MediaService {
         boolean more = rows.size() > query.size();
         List<Media> page = more ? rows.subList(0, query.size()) : rows;
 
-        Map<UUID, MediaDerivative> thumbs = derivatives(page.stream().map(Media::getId).toList(), DerivativeKind.THUMB);
-        List<MediaSummaryDto> items = page.stream()
+        Media last = page.isEmpty() ? null : page.getLast();
+        return new MediaPageDto(summarize(page, userId),
+                more ? new Cursor(last.getTakenAt(), last.getId()).encode() : null);
+    }
+
+    @Override
+    public MediaDaysPageDto listDays(MediaQuery query, int days, int sample) {
+        if (days < 1 || days > MAX_DAYS || sample < 1 || sample > MAX_SAMPLE) {
+            throw new IllegalArgumentException("days must be between 1 and " + MAX_DAYS + " and sample between 1 and "
+                    + MAX_SAMPLE);
+        }
+        long userId = currentUser.id();
+        ZoneId zone = processingProperties.defaultZone();
+        Specification<Media> spec = listed(query);
+        Specification<Media> older = spec;
+        if (StringUtils.hasText(query.cursor())) {
+            older = spec.and(takenBefore(dayCursor(query.cursor()).atStartOfDay(zone).toInstant()));
+        }
+        List<MediaStatistics.DayCount> counts = statistics.countByDay(older, zone, days + 1);
+        boolean more = counts.size() > days;
+        List<MediaStatistics.DayCount> page = more ? counts.subList(0, days) : counts;
+
+        Map<LocalDate, List<Media>> samples = new LinkedHashMap<>();
+        for (MediaStatistics.DayCount day : page) {
+            Specification<Media> onDay = spec.and(takenFrom(day.day().atStartOfDay(zone).toInstant()))
+                    .and(takenBefore(day.day().plusDays(1).atStartOfDay(zone).toInstant()));
+            List<Media> items = day.count() <= sample
+                    ? mediaRepository.findBy(onDay, q -> q.sortBy(NEWEST_FIRST).limit(sample).all())
+                    : statistics.sample(onDay, sample);
+            samples.put(day.day(), items.stream()
+                    .sorted(Comparator.comparing(Media::getTakenAt).thenComparing(Media::getId).reversed())
+                    .toList());
+        }
+        Map<UUID, MediaSummaryDto> summaries = summarize(samples.values().stream().flatMap(List::stream).toList(),
+                userId).stream().collect(Collectors.toMap(MediaSummaryDto::id, Function.identity()));
+        List<MediaDayDto> result = page.stream()
+                .map(day -> new MediaDayDto(day.day(), day.count(),
+                        samples.get(day.day()).stream().map(m -> summaries.get(m.getId())).toList()))
+                .toList();
+        return new MediaDaysPageDto(result, more ? page.getLast().day().toString() : null);
+    }
+
+    @Override
+    public List<MediaSummaryDto> summaries(List<UUID> ids) {
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        if (ids.size() > MAX_PAGE_SIZE) {
+            throw new IllegalArgumentException("At most " + MAX_PAGE_SIZE + " ids at a time");
+        }
+        Set<UUID> wanted = Set.copyOf(ids);
+        List<Media> media = mediaRepository.findAll(visibleTo(currentUser.id(), currentUser.isAdmin())
+                .and(uploaded())
+                .and((root, q, cb) -> root.get("id").in(wanted)));
+        return summarize(media, currentUser.id());
+    }
+
+    /** Summaries with presigned thumbnail URLs, in the order given; one query for all the thumbnails. */
+    private List<MediaSummaryDto> summarize(List<Media> media, long userId) {
+        Map<UUID, MediaDerivative> thumbs = derivatives(media.stream().map(Media::getId).toList(),
+                DerivativeKind.THUMB);
+        return media.stream()
                 .map(m -> MediaMapper.toSummary(m, userId, presign(thumbs.get(m.getId())),
                         processingProperties.trashRetention()))
                 .toList();
-        Media last = page.isEmpty() ? null : page.getLast();
-        return new MediaPageDto(items, more ? new Cursor(last.getTakenAt(), last.getId()).encode() : null);
+    }
+
+    private static LocalDate dayCursor(String cursor) {
+        try {
+            return LocalDate.parse(cursor);
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new IllegalArgumentException("Invalid cursor");
+        }
     }
 
     @Override
@@ -160,10 +232,10 @@ public class MediaServiceImpl implements MediaService {
     @Override
     public List<TimelineMonthDto> timeline(MediaQuery query) {
         ZoneId zone = processingProperties.defaultZone();
-        // The cursor points just before the first instant of the next month, so the month's newest item comes first.
+        // A /media/days cursor: the days before the next month's first day, i.e. from this month's last day on.
         return statistics.countByMonth(listed(query), zone).stream()
-                .map(m -> new TimelineMonthDto(m.month().toString(), m.count(), new Cursor(
-                        m.month().plusMonths(1).atDay(1).atStartOfDay(zone).toInstant(), LOWEST_ID).encode()))
+                .map(m -> new TimelineMonthDto(m.month().toString(), m.count(),
+                        m.month().plusMonths(1).atDay(1).toString()))
                 .toList();
     }
 
@@ -318,8 +390,7 @@ public class MediaServiceImpl implements MediaService {
         if (ids.isEmpty()) {
             return Map.of();
         }
-        return derivativeRepository.findByMediaIdIn(ids).stream()
-                .filter(d -> d.getKind() == kind)
+        return derivativeRepository.findByMediaIdInAndKind(ids, kind).stream()
                 .collect(Collectors.toMap(MediaDerivative::getMediaId, Function.identity()));
     }
 

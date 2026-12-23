@@ -9,23 +9,42 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Runs a command-line tool (vips, ffmpeg, ffprobe) with a timeout. Output goes to a temporary file rather than a pipe,
- * so a chatty tool can never block on a full pipe buffer.
+ * Runs a command-line tool (vips, ffmpeg, ffprobe) with a timeout. Standard output and standard error go to separate
+ * temporary files rather than pipes, so a chatty tool can never block on a full pipe buffer, and a warning on
+ * standard error never ends up inside output that must be parsed (ffprobe's JSON, vipsheader's numbers).
  */
 public final class ExternalCommand {
 
+    /** How much of a tool's messages a failure keeps for the admin's job details. */
+    private static final int DETAIL_CHARS = 4000;
+
     private ExternalCommand() {}
 
-    public record Result(int exitCode, String output) {
+    /**
+     * @param output standard output
+     * @param errors standard error: warnings and error messages
+     */
+    public record Result(List<String> command, int exitCode, String output, String errors) {
 
         public boolean ok() {
             return exitCode == 0;
         }
 
-        /** The last part of the output, on one line: enough to explain a failure. */
+        /** The last part of the tool's messages, on one line: enough to explain a failure. */
         public String summary() {
-            String oneLine = output.strip().replaceAll("\\s+", " ");
+            String text = errors.isBlank() ? output : errors;
+            String oneLine = text.strip().replaceAll("\\s+", " ");
             return oneLine.length() > 400 ? "…" + oneLine.substring(oneLine.length() - 400) : oneLine;
+        }
+
+        /** The tool, its exit code and the end of its messages, for an admin looking into a failure. */
+        public String detail() {
+            String messages = (errors.isBlank() ? output : errors).strip();
+            if (messages.length() > DETAIL_CHARS) {
+                messages = "…" + messages.substring(messages.length() - DETAIL_CHARS);
+            }
+            return "$ " + String.join(" ", command) + "\nexit code " + exitCode
+                    + (messages.isEmpty() ? "" : "\n" + messages);
         }
     }
 
@@ -39,22 +58,32 @@ public final class ExternalCommand {
     }
 
     public static Result run(List<String> command, Duration timeout) throws IOException, InterruptedException {
-        Path log = Files.createTempFile("cmd-", ".log");
+        Path out = Files.createTempFile("cmd-", ".out");
+        Path err = Files.createTempFile("cmd-", ".err");
         try {
             Process process = new ProcessBuilder(command)
-                    .redirectErrorStream(true)
-                    .redirectOutput(log.toFile())
+                    .redirectOutput(out.toFile())
+                    .redirectError(err.toFile())
                     .redirectInput(ProcessBuilder.Redirect.from(nullFile()))
                     .start();
             if (!process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
                 process.descendants().forEach(ProcessHandle::destroyForcibly);
                 process.destroyForcibly();
-                throw new IOException(command.getFirst() + " did not finish within " + timeout.toMinutes() + " min");
+                throw new ToolFailedException(command.getFirst() + " did not finish within " + timeout.toMinutes()
+                        + " min", "$ " + String.join(" ", command) + "\nstopped after " + timeout.toMinutes()
+                        + " min\n" + tail(Files.readString(err, StandardCharsets.UTF_8)));
             }
-            return new Result(process.exitValue(), Files.readString(log, StandardCharsets.UTF_8));
+            return new Result(List.copyOf(command), process.exitValue(), Files.readString(out, StandardCharsets.UTF_8),
+                    Files.readString(err, StandardCharsets.UTF_8));
         } finally {
-            Files.deleteIfExists(log);
+            Files.deleteIfExists(out);
+            Files.deleteIfExists(err);
         }
+    }
+
+    private static String tail(String text) {
+        String stripped = text.strip();
+        return stripped.length() > DETAIL_CHARS ? "…" + stripped.substring(stripped.length() - DETAIL_CHARS) : stripped;
     }
 
     private static java.io.File nullFile() {

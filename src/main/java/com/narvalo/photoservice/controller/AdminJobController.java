@@ -1,6 +1,8 @@
 package com.narvalo.photoservice.controller;
 
+import com.narvalo.photoservice.dto.response.JobDetailDto;
 import com.narvalo.photoservice.dto.response.JobPageDto;
+import com.narvalo.photoservice.dto.response.JobStatsDto;
 import com.narvalo.photoservice.dto.response.UpdatedCountDto;
 import com.narvalo.photoservice.entity.JobStatus;
 import com.narvalo.photoservice.processing.JobService;
@@ -25,6 +27,16 @@ public class AdminJobController {
     public ResponseEntity<JobPageDto> listJobs(@RequestParam(defaultValue = "FAILED") JobStatus status,
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size) {
         return ResponseEntity.ok(jobService.overview(status, page, size));
+    }
+
+    @GetMapping("/stats")
+    public ResponseEntity<JobStatsDto> stats() {
+        return ResponseEntity.ok(jobService.stats());
+    }
+
+    @GetMapping("/{id}")
+    public ResponseEntity<JobDetailDto> getJob(@PathVariable long id) {
+        return ResponseEntity.ok(jobService.detail(id));
     }
 
     @PostMapping("/{id}/retry")

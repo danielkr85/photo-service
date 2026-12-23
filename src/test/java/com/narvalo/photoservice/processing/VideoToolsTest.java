@@ -20,6 +20,35 @@ class VideoToolsTest {
     @TempDir Path dir;
 
     @Test
+    void probeResult_warningsOnStandardErrorAreNotesNotFailures() throws Exception {
+        // ffprobe exits 0 and still prints this for some camera MOVs; it once broke the JSON and failed every one.
+        String json = """
+                {"streams":[{"codec_type":"video","codec_name":"h264","width":3840,"height":2160}],
+                 "format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"15.015000"}}
+                """;
+        java.util.List<String> notes = new java.util.ArrayList<>();
+        VideoInfo info = VideoTools.probeResult(new ExternalCommand.Result(java.util.List.of("ffprobe", "x.mov"), 0,
+                json, "[mov,mp4,m4a,3gp,3g2,mj2 @ 0x59] Referenced QT chapter track not found\n"), notes::add);
+        assertThat(info.width()).isEqualTo(3840);
+        assertThat(info.durationMs()).isEqualTo(15015);
+        assertThat(notes).containsExactly("ffprobe: [mov,mp4,m4a,3gp,3g2,mj2 @ 0x59] Referenced QT chapter track not found");
+    }
+
+    @Test
+    void probeResult_failureKeepsTheToolsOutputForAdmins() {
+        assertThatThrownBy(() -> VideoTools.probeResult(new ExternalCommand.Result(java.util.List.of("ffprobe", "x.mov"),
+                1, "", "x.mov: Invalid data found when processing input"), note -> { }))
+                .isInstanceOfSatisfying(UnsupportedMediaException.class, e -> {
+                    assertThat(e.getMessage()).isEqualTo("This video can't be read: x.mov: Invalid data found when processing input");
+                    assertThat(e.detail()).contains("$ ffprobe x.mov", "exit code 1", "Invalid data found");
+                });
+        assertThatThrownBy(() -> VideoTools.probeResult(new ExternalCommand.Result(java.util.List.of("ffprobe"), 0,
+                "not json", ""), note -> { }))
+                .isInstanceOfSatisfying(UnsupportedMediaException.class,
+                        e -> assertThat(e.detail()).contains("isn't valid JSON"));
+    }
+
+    @Test
     void parse_readsIphoneMetadataAndAppliesRotation() throws Exception {
         VideoInfo info = VideoTools.parse(JSON.readTree("""
                 {"streams":[

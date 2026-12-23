@@ -421,8 +421,11 @@ public class ScanServiceImpl implements ScanService {
                     .forEach(row -> imports.put((ImportStatus) row[0], (Long) row[1]));
         }
         long newBytes = scan.getId() == null ? 0 : itemRepository.sumSize(scan.getId(), ScanClassification.NEW);
+        boolean saved = scan.getId() != null;
         return ScanMapper.toDto(scan, classifications, newBytes, new ScanResponseDto.Imports(
-                imports.getOrDefault(ImportStatus.QUEUED, 0L), imports.getOrDefault(ImportStatus.IMPORTED, 0L),
+                imports.getOrDefault(ImportStatus.QUEUED, 0L), saved ? itemRepository.countUploading(scan.getId()) : 0,
+                imports.getOrDefault(ImportStatus.IMPORTED, 0L),
+                saved ? itemRepository.countImportedWithError(scan.getId()) : 0,
                 imports.getOrDefault(ImportStatus.FAILED, 0L)));
     }
 

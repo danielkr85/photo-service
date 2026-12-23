@@ -20,6 +20,8 @@ import com.narvalo.photoservice.service.MediaKeys;
 import com.narvalo.photoservice.service.MediaService;
 import com.narvalo.photoservice.service.UploadService;
 import com.narvalo.photoservice.storage.ObjectStorage;
+import com.narvalo.photoservice.usage.UsageMeter;
+import com.narvalo.photoservice.usage.UsageMetric;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -55,6 +57,7 @@ public class UploadServiceImpl implements UploadService {
     private final MediaAccessGuard guard;
     private final MediaService mediaService;
     private final CurrentUser currentUser;
+    private final UsageMeter usageMeter;
     private final Clock clock;
 
     @Override
@@ -142,6 +145,8 @@ public class UploadServiceImpl implements UploadService {
                     + media.getSizeBytes() + "; please upload it again");
         }
 
+        // The browser PUT each part straight to S3: count those requests here.
+        usageMeter.record(UsageMetric.BROWSER_UPLOAD, expected, stored);
         media.setStatus(MediaStatus.PROCESSING);
         media.setUploadId(null);
         media.setUpdatedAt(now());

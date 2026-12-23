@@ -53,8 +53,7 @@ public class SimilarPhotoServiceImpl implements SimilarPhotoService {
         }
         Map<UUID, Media> media = mediaRepository.findWithOwnerByIdIn(ids).stream()
                 .collect(Collectors.toMap(Media::getId, Function.identity()));
-        Map<UUID, String> thumbs = derivativeRepository.findByMediaIdIn(ids).stream()
-                .filter(d -> d.getKind() == DerivativeKind.THUMB)
+        Map<UUID, String> thumbs = derivativeRepository.findByMediaIdInAndKind(ids, DerivativeKind.THUMB).stream()
                 .collect(Collectors.toMap(MediaDerivative::getMediaId,
                         d -> storage.presignGet(d.getS3Key(), null).url()));
         Comparator<Media> bestFirst = Comparator.comparingLong(SimilarPhotoServiceImpl::pixels)
@@ -67,8 +66,12 @@ public class SimilarPhotoServiceImpl implements SimilarPhotoService {
     }
 
     /**
-     * Connected groups of two or more photos, in library order. Compares every pair in memory, which is cheap (one
-     * XOR and bit count per pair).
+     * Connected groups of two or more photos, in library order.
+     * <p>
+     * Comparing every pair grows with the square of the library. Instead, by the pigeonhole principle, two 64-bit
+     * hashes at most {@code distance} bits apart are identical in at least one of {@code distance + 1} slices of
+     * the hash. So photos are bucketed by each slice's value and only photos sharing a bucket are compared: the same
+     * groups as comparing everything, for a fraction of the work when the distance is small.
      */
     static List<List<UUID>> group(List<PhotoHash> photos, int distance) {
         int n = photos.size();
@@ -77,13 +80,28 @@ public class SimilarPhotoServiceImpl implements SimilarPhotoService {
         for (int i = 0; i < n; i++) {
             parent[i] = i;
         }
-        for (int i = 0; i < n; i++) {
-            for (int j = i + 1; j < n; j++) {
-                if (PerceptualHash.distance(hashes[i], hashes[j]) <= distance
-                        && sameShape(photos.get(i), photos.get(j))) {
-                    int a = root(parent, i);
-                    int b = root(parent, j);
-                    parent[Math.max(a, b)] = Math.min(a, b);
+        int slices = Math.min(distance + 1, 64);
+        for (int slice = 0; slice < slices; slice++) {
+            int from = slice * 64 / slices;
+            int bits = (slice + 1) * 64 / slices - from;
+            long mask = bits == 64 ? -1L : ((1L << bits) - 1) << from;
+            Map<Long, List<Integer>> buckets = new java.util.HashMap<>();
+            for (int i = 0; i < n; i++) {
+                buckets.computeIfAbsent(hashes[i] & mask, key -> new ArrayList<>()).add(i);
+            }
+            for (List<Integer> bucket : buckets.values()) {
+                for (int x = 0; x < bucket.size(); x++) {
+                    for (int y = x + 1; y < bucket.size(); y++) {
+                        int i = bucket.get(x);
+                        int j = bucket.get(y);
+                        if (root(parent, i) != root(parent, j)
+                                && PerceptualHash.distance(hashes[i], hashes[j]) <= distance
+                                && sameShape(photos.get(i), photos.get(j))) {
+                            int a = root(parent, i);
+                            int b = root(parent, j);
+                            parent[Math.max(a, b)] = Math.min(a, b);
+                        }
+                    }
                 }
             }
         }

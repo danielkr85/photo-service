@@ -1,9 +1,14 @@
 package com.narvalo.photoservice.processing;
 
+import com.narvalo.photoservice.dto.response.JobAttemptDto;
+import com.narvalo.photoservice.dto.response.JobDetailDto;
 import com.narvalo.photoservice.dto.response.JobDto;
 import com.narvalo.photoservice.dto.response.JobPageDto;
+import com.narvalo.photoservice.dto.response.JobStatsDto;
+import com.narvalo.photoservice.entity.AttemptOutcome;
 import com.narvalo.photoservice.entity.DerivativeKind;
 import com.narvalo.photoservice.entity.ImportStatus;
+import com.narvalo.photoservice.entity.JobAttempt;
 import com.narvalo.photoservice.entity.JobKind;
 import com.narvalo.photoservice.entity.JobStatus;
 import com.narvalo.photoservice.entity.Media;
@@ -16,6 +21,7 @@ import com.narvalo.photoservice.entity.ScanItem;
 import com.narvalo.photoservice.entity.ScanSource;
 import com.narvalo.photoservice.entity.TakenAtSource;
 import com.narvalo.photoservice.exception.ResourceNotFoundException;
+import com.narvalo.photoservice.repository.JobAttemptRepository;
 import com.narvalo.photoservice.repository.MediaDerivativeRepository;
 import com.narvalo.photoservice.repository.MediaRepository;
 import com.narvalo.photoservice.repository.ProcessingJobRepository;
@@ -27,13 +33,17 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -49,7 +59,11 @@ import java.util.UUID;
 @Transactional(readOnly = true)
 public class JobService {
 
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final int MAX_DETAIL = 20_000;
+
     private final ProcessingJobRepository jobRepository;
+    private final JobAttemptRepository attemptRepository;
     private final MediaRepository mediaRepository;
     private final MediaDerivativeRepository derivativeRepository;
     private final ScanItemRepository scanItemRepository;
@@ -131,13 +145,15 @@ public class JobService {
 
     /** Stores what processing found and made, marks the media READY and the job DONE. */
     @Transactional
-    public void finish(long jobId, UUID mediaId, MediaFacts facts, List<GeneratedDerivative> derivatives) {
+    public void finish(long jobId, UUID mediaId, MediaFacts facts, List<GeneratedDerivative> derivatives,
+            JobTrace trace) {
         Media media = mediaRepository.findById(mediaId).orElse(null);
         jobRepository.findById(jobId).ifPresent(job -> {
             job.setStatus(JobStatus.DONE);
             job.setLockedUntil(null);
             job.setLastError(null);
             job.setUpdatedAt(now());
+            record(job, AttemptOutcome.DONE, null, null, trace);
         });
         if (media == null) {
             return; // deleted while processing; its files are cleaned up with it
@@ -152,7 +168,6 @@ public class JobService {
                 .mediaId(mediaId).kind(d.kind()).s3Key(d.key()).mimeType(d.mimeType())
                 .width(d.width()).height(d.height()).sizeBytes(d.sizeBytes()).build()).toList());
         markImported(mediaId, null);
-        log.info("Media {} processed ({} derivatives)", mediaId, derivatives.size());
     }
 
     /**
@@ -161,28 +176,35 @@ public class JobService {
      * becomes FAILED with the reason shown to users; an import whose copy never happened is removed again and its
      * scan item marked FAILED.
      *
+     * Every attempt is recorded with {@code detail} (for admins) and the trace's timings.
+     *
      * @return the original's key when a failed import was removed, so the caller can delete a partial copy
      */
     @Transactional
-    public Optional<String> fail(long jobId, String reason, boolean retryable) {
+    public Optional<String> fail(long jobId, String reason, String detail, boolean retryable, JobTrace trace) {
         ProcessingJob job = jobRepository.findById(jobId).orElse(null);
         if (job == null) {
             return Optional.empty();
         }
         Instant now = now();
         String message = abbreviate(reason == null || reason.isBlank() ? "Processing failed" : reason, 1000);
+        Media media = mediaRepository.findById(job.getMediaId()).orElse(null);
+        String file = media != null ? media.getOriginalFilename() : "media " + job.getMediaId();
+        String stage = trace != null && trace.stage() != null ? trace.stage().name().toLowerCase(Locale.ROOT) : "start";
         job.setLastError(message);
         job.setLockedUntil(null);
         job.setUpdatedAt(now);
         if (retryable && job.getAttempts() < properties.maxAttempts()) {
             job.setStatus(JobStatus.PENDING);
             job.setRunAfter(now.plus(Duration.ofMinutes((long) job.getAttempts() * job.getAttempts())));
-            log.warn("Job {} for media {} failed (attempt {}), will retry: {}", jobId, job.getMediaId(),
-                    job.getAttempts(), message);
+            record(job, AttemptOutcome.RETRY, message, detail, trace);
+            log.warn("Job {} ({}) failed at {} (attempt {}), will retry: {}", jobId, file, stage, job.getAttempts(),
+                    message);
             return Optional.empty();
         }
         job.setStatus(JobStatus.FAILED);
-        Media media = mediaRepository.findById(job.getMediaId()).orElse(null);
+        log.warn("Job {} ({}, media {}) failed permanently at {}: {}{}", jobId, file, job.getMediaId(), stage, message,
+                detail == null ? "" : " | " + oneLine(detail));
         if (media != null && media.getStatus() == MediaStatus.IMPORTING) {
             scanItemRepository.findByImportedMediaIdAndImportStatus(media.getId(), ImportStatus.QUEUED)
                     .forEach(item -> {
@@ -190,11 +212,12 @@ public class JobService {
                         item.setImportedMediaId(null);
                         item.setError(message);
                     });
+            // The job goes with the media (and its attempts with it); the scan item keeps the reason.
             jobRepository.delete(job);
             mediaRepository.delete(media);
-            log.warn("Import job {} failed permanently: {}", jobId, message);
             return Optional.of(media.getOriginalKey());
         }
+        record(job, AttemptOutcome.FAILED, message, detail, trace);
         if (media != null) {
             media.setStatus(MediaStatus.FAILED);
             media.setProcessingError(message);
@@ -202,7 +225,6 @@ public class JobService {
             // The original is in the library; only its thumbnails are missing.
             markImported(media.getId(), message);
         }
-        log.warn("Job {} for media {} failed permanently: {}", jobId, job.getMediaId(), message);
         return Optional.empty();
     }
 
@@ -217,6 +239,50 @@ public class JobService {
         }
         jobRepository.countUnfinished().forEach(row -> counts.put((JobStatus) row[0], (Long) row[1]));
         return new JobPageDto(jobs.getContent(), page, size, jobs.getTotalElements(), jobs.getTotalPages(), counts);
+    }
+
+    /** Admin: one job with its file, where it came from and every attempt. */
+    public JobDetailDto detail(long jobId) {
+        ProcessingJob job = jobRepository.findById(jobId)
+                .orElseThrow(() -> new ResourceNotFoundException("Job not found with ID: " + jobId));
+        Media media = mediaRepository.findById(job.getMediaId())
+                .orElseThrow(() -> new ResourceNotFoundException("Job not found with ID: " + jobId));
+        Optional<ScanItem> item = job.getScanItemId() != null
+                ? scanItemRepository.findById(job.getScanItemId())
+                : scanItemRepository.findFirstByImportedMediaId(media.getId());
+        List<JobAttemptDto> history = attemptRepository.findByJobIdOrderByAttemptDescIdDesc(jobId).stream()
+                .map(a -> new JobAttemptDto(a.getAttempt(), a.getStartedAt(), a.getFinishedAt(), a.getOutcome(),
+                        a.getStage(), a.getError(), a.getDetail(), a.getDurationMs(), timings(a.getTimings()),
+                        a.getBytesDownloaded(), a.getBytesUploaded()))
+                .toList();
+        return new JobDetailDto(job.getId(), job.getKind(), job.getStatus(), job.getAttempts(), job.getLastError(),
+                job.getRunAfter(), job.getCreatedAt(), job.getUpdatedAt(), media.getId(), media.getOriginalFilename(),
+                media.getType(), media.getMimeType(), media.getSizeBytes(), media.getStatus(),
+                media.getOwner().getDisplayName(), media.getDeletedAt() != null,
+                item.map(ScanItem::getScanId).orElse(null), item.map(ScanItem::getPath).orElse(null), history);
+    }
+
+    /** Throughput, average time per stage and an estimate of when the queue is done. */
+    public JobStatsDto stats() {
+        Instant now = clock.instant();
+        Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
+        jobRepository.countUnfinished().forEach(row -> counts.put((JobStatus) row[0], (Long) row[1]));
+        long pending = counts.getOrDefault(JobStatus.PENDING, 0L);
+        long running = counts.getOrDefault(JobStatus.RUNNING, 0L);
+        Instant dayAgo = now.minus(Duration.ofDays(1));
+        long doneLastHour = attemptRepository.countDoneSince(now.minus(Duration.ofHours(1)));
+        List<JobStatsDto.TypeStats> byType = attemptRepository.doneByType(dayAgo).stream()
+                .map(row -> new JobStatsDto.TypeStats(MediaType.valueOf((String) row[0]),
+                        ((Number) row[1]).longValue(), Math.round(((Number) row[2]).doubleValue())))
+                .toList();
+        Map<String, Long> stages = new LinkedHashMap<>();
+        attemptRepository.averageStageMillis(dayAgo).stream()
+                .sorted(java.util.Comparator.comparingInt(row -> stageOrder((String) row[0])))
+                .forEach(row -> stages.put((String) row[0], Math.round(((Number) row[1]).doubleValue())));
+        Long eta = doneLastHour > 0 ? Math.round((pending + running) * 60.0 / doneLastHour) : null;
+        return new JobStatsDto(properties.workers(), pending, running, counts.getOrDefault(JobStatus.FAILED, 0L),
+                doneLastHour, byType.stream().mapToLong(JobStatsDto.TypeStats::count).sum(),
+                attemptRepository.countFailedSince(dayAgo), byType, stages, eta);
     }
 
     /** Admin: gives a failed job a fresh set of attempts, starting now. */
@@ -288,6 +354,55 @@ public class JobService {
         media.setVideoCodec(f.videoCodec());
         media.setAudioCodec(f.audioCodec());
         media.setDhash(f.dhash());
+    }
+
+    private void record(ProcessingJob job, AttemptOutcome outcome, String error, String detail, JobTrace trace) {
+        if (trace == null) {
+            return;
+        }
+        trace.endStage();
+        StringBuilder text = new StringBuilder(detail == null ? "" : detail);
+        if (!trace.notes().isEmpty()) {
+            text.append(text.isEmpty() ? "" : "\n\n").append("Warnings:\n").append(String.join("\n", trace.notes()));
+        }
+        attemptRepository.save(JobAttempt.builder()
+                .jobId(job.getId())
+                .attempt(Math.max(1, job.getAttempts()))
+                .startedAt(trace.startedAt().truncatedTo(ChronoUnit.MICROS))
+                .finishedAt(now())
+                .outcome(outcome)
+                .stage(trace.stage() != null ? trace.stage().name().toLowerCase(Locale.ROOT) : null)
+                .error(error)
+                .detail(text.isEmpty() ? null : abbreviate(text.toString(), MAX_DETAIL))
+                .durationMs(trace.totalMillis())
+                .timings(JSON.writeValueAsString(trace.timings()))
+                .bytesDownloaded(trace.bytesDownloaded())
+                .bytesUploaded(trace.bytesUploaded())
+                .build());
+    }
+
+    private static Map<String, Long> timings(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        Map<String, Long> parsed = JSON.readValue(json, new TypeReference<Map<String, Long>>() { });
+        Map<String, Long> ordered = new LinkedHashMap<>();
+        parsed.entrySet().stream().sorted(java.util.Comparator.comparingInt(e -> stageOrder(e.getKey())))
+                .forEach(e -> ordered.put(e.getKey(), e.getValue()));
+        return ordered;
+    }
+
+    /** jsonb doesn't keep key order: sort stage names back into processing order. */
+    private static int stageOrder(String stage) {
+        try {
+            return JobTrace.Stage.valueOf(stage.toUpperCase(Locale.ROOT)).ordinal();
+        } catch (IllegalArgumentException e) {
+            return Integer.MAX_VALUE;
+        }
+    }
+
+    private static String oneLine(String text) {
+        return abbreviate(text.strip().replaceAll("\\s+", " "), 600);
     }
 
     private Instant now() {

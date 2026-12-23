@@ -7,7 +7,9 @@ import com.narvalo.photoservice.dto.request.MediaUpdateRequestDto;
 import com.narvalo.photoservice.dto.response.BulkTagsResponseDto;
 import com.narvalo.photoservice.dto.response.MediaDetailDto;
 import com.narvalo.photoservice.dto.response.MediaFacetsDto;
+import com.narvalo.photoservice.dto.response.MediaDaysPageDto;
 import com.narvalo.photoservice.dto.response.MediaPageDto;
+import com.narvalo.photoservice.dto.response.MediaSummaryDto;
 import com.narvalo.photoservice.dto.response.TimelineMonthDto;
 
 import java.util.List;
@@ -18,6 +20,15 @@ import java.util.UUID;
 public interface MediaService {
 
     MediaPageDto listMedia(MediaQuery query);
+
+    /**
+     * The library a day at a time: per day the number of matching items and a stable sample of {@code sample}
+     * of them. {@code query.cursor()} is a day ({@code yyyy-MM-dd}): only older days are listed.
+     */
+    MediaDaysPageDto listDays(MediaQuery query, int days, int sample);
+
+    /** Current summaries of the given items the caller can see (others are left out), e.g. to refresh statuses. */
+    List<MediaSummaryDto> summaries(List<UUID> ids);
 
     /** 404 if not visible. */
     MediaDetailDto getMedia(UUID id);

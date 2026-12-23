@@ -2,7 +2,6 @@ package com.narvalo.photoservice.processing;
 
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -31,11 +30,11 @@ public class VipsImageResizer implements ImageResizer {
         ExternalCommand.Result result = ExternalCommand.run(List.of("vipsthumbnail", source.toString(),
                 "--size", maxEdge + "x" + maxEdge + ">", "-o", output + "[Q=82,strip]"), TIMEOUT);
         if (!result.ok() || !Files.exists(output)) {
-            String message = result.output().isBlank() ? "vipsthumbnail failed" : result.summary();
+            String message = result.summary().isBlank() ? "vipsthumbnail failed" : result.summary();
             if (message.contains("is not a known file format") || message.contains("unsupported")) {
-                throw unreadable(source, message);
+                throw unreadable(source, result);
             }
-            throw new IOException(message);
+            throw new ToolFailedException(message, result.detail());
         }
         Dimensions size = dimensions(output, "image/webp");
         return new Resized(output, "image/webp", size.width(), size.height());
@@ -55,7 +54,8 @@ public class VipsImageResizer implements ImageResizer {
         java.awt.image.BufferedImage image = result.ok() && Files.exists(png)
                 ? javax.imageio.ImageIO.read(png.toFile()) : null;
         if (image == null) {
-            throw new IOException("Could not open " + thumbnail.getFileName() + ": " + result.summary());
+            throw new ToolFailedException("Could not open " + thumbnail.getFileName() + ": " + result.summary(),
+                    result.detail());
         }
         return image;
     }
@@ -69,7 +69,7 @@ public class VipsImageResizer implements ImageResizer {
         ExternalCommand.Result result = ExternalCommand.run(List.of("vipsheader", "-f", field, file.toString()),
                 Duration.ofSeconds(30));
         if (!result.ok()) {
-            throw unreadable(file, result.summary());
+            throw unreadable(file, result);
         }
         return number(result.output());
     }
@@ -84,10 +84,10 @@ public class VipsImageResizer implements ImageResizer {
                 .orElseThrow(() -> new IllegalStateException("Unexpected vipsheader output: " + output));
     }
 
-    /** vips' own words help only whoever reads the log. */
-    private static UnsupportedMediaException unreadable(Path file, String details) {
-        log.warn("libvips can't read {}: {}", file.getFileName(), details);
-        return new UnsupportedMediaException("This file is damaged, or its format can't be read");
+    /** vips' own words help only admins: they go to the log and the job's details, not to users. */
+    private static UnsupportedMediaException unreadable(Path file, ExternalCommand.Result result) {
+        log.warn("libvips can't read {}: {}", file.getFileName(), result.summary());
+        return new UnsupportedMediaException("This file is damaged, or its format can't be read", result.detail());
     }
 
 }

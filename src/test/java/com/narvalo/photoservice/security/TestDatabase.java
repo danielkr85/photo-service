@@ -1,6 +1,7 @@
 package com.narvalo.photoservice.security;
 
 import com.narvalo.photoservice.repository.GroupRepository;
+import com.narvalo.photoservice.repository.JobAttemptRepository;
 import com.narvalo.photoservice.repository.MediaDerivativeRepository;
 import com.narvalo.photoservice.repository.MediaRepository;
 import com.narvalo.photoservice.repository.ProcessingJobRepository;
@@ -23,7 +24,9 @@ public final class TestDatabase {
     public static void clear(ApplicationContext context) {
         context.getBean(AuthRequestRateLimiter.class).reset();
         context.getBean(LoginAttemptThrottle.class).reset();
+        context.getBean(JobAttemptRepository.class).deleteAllInBatch();
         context.getBean(ProcessingJobRepository.class).deleteAllInBatch();
+        context.getBean(org.springframework.jdbc.core.JdbcTemplate.class).update("delete from usage_daily; delete from usage_prices");
         context.getBean(MediaDerivativeRepository.class).deleteAllInBatch();
         context.getBean(ScanItemRepository.class).deleteAllInBatch();
         context.getBean(ScanRepository.class).deleteAllInBatch();

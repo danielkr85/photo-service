@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class S3ObjectStorage implements ObjectStorage {
 
     private static final int MAX_CACHED_URLS = 50_000;
+    private static final String DERIVATIVES = "derivatives/";
     /** Originals and derivatives never change once written: let browsers keep them. */
     private static final String IMMUTABLE = "private, max-age=31536000, immutable";
     private static final long MULTIPART_THRESHOLD = 100L * 1024 * 1024;
@@ -42,6 +43,7 @@ public class S3ObjectStorage implements ObjectStorage {
     private final S3Presigner presigner;
     private final String bucket;
     private final Duration ttl;
+    private final Duration derivativeTtl;
     private final Clock clock;
     private final Map<String, PresignedUrl> getUrlCache = new ConcurrentHashMap<>();
 
@@ -50,6 +52,7 @@ public class S3ObjectStorage implements ObjectStorage {
         this.presigner = presigner;
         this.bucket = properties.bucket();
         this.ttl = properties.presignTtl();
+        this.derivativeTtl = properties.derivativePresignTtl();
         this.clock = clock;
     }
 
@@ -228,9 +231,12 @@ public class S3ObjectStorage implements ObjectStorage {
     @Override
     public PresignedUrl presignGet(String key, String downloadFilename) {
         Instant now = clock.instant();
+        // Derivatives never change and are what grids load by the hundred: long-lived URLs keep browsers' caches
+        // warm. Originals (full resolution, downloads) keep the short lifetime.
+        Duration lifetime = key.startsWith(DERIVATIVES) && downloadFilename == null ? derivativeTtl : ttl;
         String cacheKey = key + "|" + (downloadFilename == null ? "" : downloadFilename);
         PresignedUrl cached = getUrlCache.get(cacheKey);
-        if (cached != null && cached.expiresAt().isAfter(now.plus(ttl.dividedBy(4)))) {
+        if (cached != null && cached.expiresAt().isAfter(now.plus(lifetime.dividedBy(4)))) {
             return cached;
         }
         if (getUrlCache.size() > MAX_CACHED_URLS) {
@@ -239,13 +245,13 @@ public class S3ObjectStorage implements ObjectStorage {
                 getUrlCache.clear();
             }
         }
-        String url = presigner.presignGetObject(p -> p.signatureDuration(ttl).getObjectRequest(r -> {
+        String url = presigner.presignGetObject(p -> p.signatureDuration(lifetime).getObjectRequest(r -> {
             r.bucket(bucket).key(key);
             if (downloadFilename != null) {
                 r.responseContentDisposition(contentDisposition(downloadFilename));
             }
         })).url().toString();
-        PresignedUrl presigned = new PresignedUrl(url, now.plus(ttl));
+        PresignedUrl presigned = new PresignedUrl(url, now.plus(lifetime));
         getUrlCache.put(cacheKey, presigned);
         return presigned;
     }
