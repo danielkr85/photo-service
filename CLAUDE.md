@@ -39,7 +39,8 @@ interceptor). New DTOs are records.
 - **Media** (`media`, UUID id): owner, type, status `UPLOADING | IMPORTING → PROCESSING → READY | FAILED`, unique `sha256`
   (no duplicate files, ever), `originalKey` `originals/yyyy/mm/{id}.{ext}`, EXIF fields, `takenAt` + source, owner
   title/description, tags (`media_tags`). Derivatives (`media_derivatives`: THUMB 512 px, PREVIEW 2048 px, PLAYBACK
-  H.264 MP4 for videos browsers can't play) at `derivatives/{id}/{kind}.{webp|jpg|mp4}`. Media timestamps are `Instant`s truncated to microseconds, set from
+  H.264 MP4 for videos browsers can't play, CLIP: the grid's hover time-lapse for videos) at
+  `derivatives/{id}/{kind}.{webp|jpg|mp4}`. Media timestamps are `Instant`s truncated to microseconds, set from
   `Clock` (no JPA auditing).
 - **Trash**: `media.deleted_at`. `inTrash(false)` is part of every listing; grants don't apply to trashed items.
   Owner or admin trashes and restores (`guard.requireOwnerOrAdmin`); editing needs a restore first. `TrashPurger`
@@ -66,7 +67,9 @@ interceptor). New DTOs are records.
   (outcome, failing stage, tool detail, per-stage timings from `JobTrace`, bytes) for `GET /admin/jobs/{id}` and
   `/admin/jobs/stats`; a finished job logs one line with its stage timings. Videos: `VideoTools` runs ffprobe
   (metadata, rotation), ffmpeg (poster frame → THUMB/PREVIEW via the resizer, and a PLAYBACK copy unless
-  `VideoInfo.browserSafe`). External tools run through `ExternalCommand` (timeouts; stdout and stderr in **separate** temp files: ffprobe
+  `VideoInfo.browserSafe`), and a CLIP (`VideoTools.hoverClip`; a failure is only a note). `CLIP` jobs add the clip to
+  videos already in the library (queued at startup by `JobService.queueMissingClips`) and never change their item,
+  even when they fail. External tools run through `ExternalCommand` (timeouts; stdout and stderr in **separate** temp files: ffprobe
   writes warnings to stderr even when it succeeds, and mixing them broke JSON parsing for every iPhone MOV). Tool
   failures carry `detail()` (command, exit code, output tail): `ToolFailedException` (retryable) or
   `UnsupportedMediaException`.
@@ -80,6 +83,8 @@ interceptor). New DTOs are records.
   the admin for the target owner (`UploadService.startUploadFor`). Sources are never written to.
 - **Presigned GETs** are cached in `S3ObjectStorage` and reused until a quarter of their TTL is left, so URLs
   stay stable and browsers cache images. Derivative keys get the longer `derivative-presign-ttl` (24 h).
+  `download` fetches objects over 16 MiB as 8 MiB ranges, 8 at a time, pinned to the ETag: one connection to S3 ran
+  at 0.9 MB/s on the server, eight at 4 MB/s.
 - **Usage**: `S3UsageInterceptor` (on the S3 client) and `UploadServiceImpl.completeUpload` count requests and bytes
   in `UsageMeter`, flushed every minute (own transaction) to `usage_daily` (UTC days). Prices for the estimates:
   `usage_prices` (one row, set by an admin) or `app.usage.*` defaults. Browser GETs straight from S3 are invisible

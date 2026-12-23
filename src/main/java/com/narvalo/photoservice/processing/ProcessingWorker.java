@@ -2,6 +2,8 @@ package com.narvalo.photoservice.processing;
 
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -29,6 +31,19 @@ public class ProcessingWorker {
         this.processor = processor;
         this.properties = properties;
         this.slots = new Semaphore(properties.workers());
+    }
+
+    /** Videos processed before hover previews existed get one, in the background, after startup. */
+    @EventListener(ApplicationReadyEvent.class)
+    public void queueMissingClips() {
+        if (!properties.enabled()) {
+            return;
+        }
+        try {
+            jobService.queueMissingClips();
+        } catch (RuntimeException e) {
+            log.warn("Could not queue hover previews: {}", e.getMessage());
+        }
     }
 
     @Scheduled(fixedDelayString = "${app.processing.poll-interval:PT2S}")

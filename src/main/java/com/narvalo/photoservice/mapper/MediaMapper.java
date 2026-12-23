@@ -12,11 +12,12 @@ public final class MediaMapper {
 
     private MediaMapper() {}
 
-    public static MediaSummaryDto toSummary(Media m, long callerId, PresignedUrl thumb, Duration trashRetention) {
+    public static MediaSummaryDto toSummary(Media m, long callerId, PresignedUrl thumb, PresignedUrl clip,
+            Duration trashRetention) {
         Long ownerId = m.getOwner().getId();
         return new MediaSummaryDto(m.getId(), m.getType(), m.getStatus(), m.getTakenAt(), m.getWidth(),
                 m.getHeight(), m.getDurationMs(), m.getTitle(), ownerId, ownerId == callerId,
-                url(thumb), purgeAt(m, trashRetention));
+                url(thumb), url(clip), purgeAt(m, trashRetention));
     }
 
     public static MediaDetailDto toDetail(Media m, long callerId, boolean admin, Duration trashRetention,

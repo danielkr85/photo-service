@@ -18,7 +18,7 @@ public final class JobTrace {
 
     /** The steps of processing, in the order they usually happen. */
     public enum Stage {
-        COPY, DOWNLOAD, VERIFY, METADATA, RAW_PREVIEW, PROBE, POSTER, RESIZE, TRANSCODE, UPLOAD, SAVE;
+        COPY, DOWNLOAD, VERIFY, METADATA, RAW_PREVIEW, PROBE, POSTER, RESIZE, TRANSCODE, CLIP, UPLOAD, SAVE;
 
         String label() {
             return name().toLowerCase(Locale.ROOT).replace('_', ' ');

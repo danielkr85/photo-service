@@ -7,7 +7,8 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * A library grid cell. {@code thumbUrl} is a presigned GET URL (null until processed); {@code width}/{@code height}
+ * A library grid cell. {@code thumbUrl} is a presigned GET URL (null until processed); {@code clipUrl}, for videos,
+ * a short silent clip to play while the pointer rests on the cell (null until made); {@code width}/{@code height}
  * are the upright dimensions, for laying out the grid before thumbnails load. {@code purgeAt} is set on trashed items:
  * when they are removed for good.
  */
@@ -23,5 +24,6 @@ public record MediaSummaryDto(
         Long ownerId,
         boolean mine,
         String thumbUrl,
+        String clipUrl,
         Instant purgeAt) {
 }

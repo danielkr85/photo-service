@@ -118,7 +118,8 @@ public class JobService {
             jobRepository.delete(job);
             return Optional.empty();
         }
-        if (media.getStatus() != MediaStatus.IMPORTING) {
+        // A hover-preview job works beside a ready item and leaves it as it is.
+        if (media.getStatus() != MediaStatus.IMPORTING && job.getKind() != JobKind.CLIP) {
             media.setStatus(MediaStatus.PROCESSING);
         }
         return Optional.of(new WorkItem(jobId, job.getKind(), media.getStatus(), media.getId(), media.getType(),
@@ -141,6 +142,40 @@ public class JobService {
             media.setStatus(MediaStatus.PROCESSING);
             media.setUpdatedAt(now());
         });
+    }
+
+    /** A hover preview made for a video already in the library: replaces only its CLIP derivative. */
+    @Transactional
+    public void finishClip(long jobId, UUID mediaId, GeneratedDerivative clip, JobTrace trace) {
+        jobRepository.findById(jobId).ifPresent(job -> {
+            job.setStatus(JobStatus.DONE);
+            job.setLockedUntil(null);
+            job.setLastError(null);
+            job.setUpdatedAt(now());
+            record(job, AttemptOutcome.DONE, null, null, trace);
+        });
+        if (mediaRepository.existsById(mediaId)) {
+            derivativeRepository.deleteByMediaIdAndKind(mediaId, DerivativeKind.CLIP);
+            derivativeRepository.flush();
+            derivativeRepository.save(MediaDerivative.builder().mediaId(mediaId).kind(DerivativeKind.CLIP)
+                    .s3Key(clip.key()).mimeType(clip.mimeType()).width(clip.width()).height(clip.height())
+                    .sizeBytes(clip.sizeBytes()).build());
+        }
+    }
+
+    /**
+     * Queues a CLIP job for every ready video without a hover preview and with no job of its own waiting, e.g. those
+     * processed before hover previews existed. Run at startup; cheap when there are none.
+     *
+     * @return how many were queued
+     */
+    @Transactional
+    public int queueMissingClips() {
+        int queued = jobRepository.queueMissingClips(now());
+        if (queued > 0) {
+            log.info("Queued {} videos for a hover preview", queued);
+        }
+        return queued;
     }
 
     /** Stores what processing found and made, marks the media READY and the job DONE. */
@@ -205,6 +240,10 @@ public class JobService {
         job.setStatus(JobStatus.FAILED);
         log.warn("Job {} ({}, media {}) failed permanently at {}: {}{}", jobId, file, job.getMediaId(), stage, message,
                 detail == null ? "" : " | " + oneLine(detail));
+        if (job.getKind() == JobKind.CLIP) {
+            record(job, AttemptOutcome.FAILED, message, detail, trace);
+            return Optional.empty(); // the video itself is fine; it just has no hover preview
+        }
         if (media != null && media.getStatus() == MediaStatus.IMPORTING) {
             scanItemRepository.findByImportedMediaIdAndImportStatus(media.getId(), ImportStatus.QUEUED)
                     .forEach(item -> {
@@ -312,6 +351,9 @@ public class JobService {
         job.setAttempts(0);
         job.setRunAfter(now);
         job.setUpdatedAt(now);
+        if (job.getKind() == JobKind.CLIP) {
+            return; // the item stays as it is
+        }
         mediaRepository.findById(job.getMediaId()).ifPresent(media -> {
             media.setStatus(MediaStatus.PROCESSING);
             media.setProcessingError(null);

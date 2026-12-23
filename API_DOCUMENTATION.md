@@ -389,6 +389,11 @@ Unknown tag id → 404 `"Tag not found with ID: <id>"`.
 **Bulk tags**: at most 500 items. All-or-nothing: every item must be yours (else 404/403 and nothing changes); a
 tag can't be both added and removed (400).
 
+**Hover clips**: a video's `MediaSummary` carries `clipUrl`: a silent time-lapse of the whole video (32 frames at 8
+fps, short side 240 px, H.264 MP4, a few hundred KB) for grids to play while the pointer rests on it; `null` for
+photos and until it is made. Videos processed before hover clips existed get one in the background after the service
+starts (a `CLIP` job, see [Admin jobs](#admin-jobs)).
+
 **URLs**: `thumbUrl`, `previewUrl` and `originalUrl` are presigned S3 GET URLs. Use them directly in
 `<img>` or as links, **without** an `Authorization` header. They stay the same for a while, so browsers cache the
 images, and are valid until at least `urlsExpireAt`. Thumbnail, preview and playback URLs live longer
@@ -493,18 +498,19 @@ Background processing, ADMIN only. Jobs of trashed items are left out.
 | POST | `/admin/jobs/{id}/retry` | — | 204 (400 unless it has failed) |
 | POST | `/admin/jobs/retry` | — | 200 `{ updated }` (every failed job) |
 
-A retried job starts over with a full set of attempts and its item goes back to `PROCESSING`. Imports that fail before
+A retried job starts over with a full set of attempts and its item goes back to `PROCESSING` (a `CLIP` job, which only
+adds a video's hover clip, never changes its item: when it fails the video stays `READY`, just without a clip). Imports that fail before
 the file is copied don't appear here: see the scan's items.
 
 **`JobPage`**: `{ items, page, size, totalItems, totalPages, counts: { "PENDING": 0, "RUNNING": 0, "FAILED": 2 } }` with
-items `{ id, mediaId, kind (PROCESS | IMPORT), status, attempts, error, originalFilename, ownerName, runAfter,
+items `{ id, mediaId, kind (PROCESS | IMPORT | CLIP), status, attempts, error, originalFilename, ownerName, runAfter,
 updatedAt }`.
 
 **`JobDetail`**: the job's fields plus the file (`mediaId, originalFilename, mediaType, mimeType, sizeBytes,
 mediaStatus, ownerName, inTrash`), where an import came from (`scanId`, `sourcePath`; null otherwise) and
 `history`: every attempt, newest first, `{ attempt, startedAt, finishedAt, outcome (DONE | RETRY | FAILED), stage,
 error, detail, durationMs, timings, bytesDownloaded, bytesUploaded }`. `stage` is where it failed (`COPY`,
-`DOWNLOAD`, `VERIFY`, `METADATA`, `RAW_PREVIEW`, `PROBE`, `POSTER`, `RESIZE`, `TRANSCODE`, `UPLOAD`, `SAVE`);
+`DOWNLOAD`, `VERIFY`, `METADATA`, `RAW_PREVIEW`, `PROBE`, `POSTER`, `RESIZE`, `TRANSCODE`, `CLIP`, `UPLOAD`, `SAVE`);
 `detail` is the failing tool's command, exit code and output (or the exception), followed by any warnings;
 `timings` maps lower-case stage names to milliseconds. A failed import whose file was never copied is deleted with
 its history (see the scan's items).

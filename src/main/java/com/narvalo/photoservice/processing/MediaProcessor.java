@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
@@ -61,6 +62,15 @@ public class MediaProcessor {
         try {
             Files.createDirectories(dir);
             Path original = dir.resolve("original");
+            if (item.kind() == JobKind.CLIP) {
+                trace.begin(JobTrace.Stage.DOWNLOAD);
+                storage.download(item.originalKey(), original);
+                trace.downloaded(Files.size(original));
+                makeClipOnly(item, original, dir, trace);
+                log.info("Made the hover preview of {} (job {}, media {}) in {}: {}", item.originalFilename(), jobId,
+                        item.mediaId(), JobTrace.seconds(trace.totalMillis()), trace.summary());
+                return;
+            }
             if (item.kind() == JobKind.IMPORT && item.status() == MediaStatus.IMPORTING) {
                 importOriginal(item, original, trace);
                 jobService.imported(item.mediaId());
@@ -217,6 +227,7 @@ public class MediaProcessor {
             derivatives.add(new JobService.GeneratedDerivative(DerivativeKind.PLAYBACK, key, "video/mp4",
                     orZero(copy.width()), orZero(copy.height()), Files.size(playback)));
         }
+        hoverClip(item, original, info, dir, trace).ifPresent(derivatives::add);
         MediaFacts facts = MediaFacts.video(info);
         if (facts.width() == null || facts.height() == null) {
             JobService.GeneratedDerivative preview = derivatives.get(1);
@@ -227,6 +238,40 @@ public class MediaProcessor {
         trace.begin(JobTrace.Stage.SAVE);
         jobService.finish(item.jobId(), item.mediaId(), facts, derivatives, trace);
         return derivatives.size();
+    }
+
+    /** For videos already in the library: only the hover preview, added beside their other derivatives. */
+    private void makeClipOnly(JobService.WorkItem item, Path original, Path dir, JobTrace trace) throws Exception {
+        trace.begin(JobTrace.Stage.PROBE);
+        VideoInfo info = videoTools.probe(original, trace::note);
+        trace.begin(JobTrace.Stage.CLIP);
+        Path clip = videoTools.hoverClip(original, info, dir);
+        JobService.GeneratedDerivative derivative = storeClip(item, clip, trace);
+        trace.begin(JobTrace.Stage.SAVE);
+        jobService.finishClip(item.jobId(), item.mediaId(), derivative, trace);
+    }
+
+    /** A nicety: when it can't be made, the video is still fine, so the attempt only notes why. */
+    private Optional<JobService.GeneratedDerivative> hoverClip(JobService.WorkItem item, Path original,
+            VideoInfo info, Path dir, JobTrace trace) {
+        try {
+            trace.begin(JobTrace.Stage.CLIP);
+            return Optional.of(storeClip(item, videoTools.hoverClip(original, info, dir), trace));
+        } catch (Exception e) {
+            log.warn("No hover preview for {} (media {}): {}", item.originalFilename(), item.mediaId(),
+                    e.getMessage());
+            trace.note("No hover preview: " + e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private JobService.GeneratedDerivative storeClip(JobService.WorkItem item, Path clip, JobTrace trace)
+            throws IOException {
+        String key = "derivatives/" + item.mediaId() + "/clip.mp4";
+        trace.begin(JobTrace.Stage.UPLOAD);
+        storage.upload(key, clip, "video/mp4");
+        trace.uploaded(Files.size(clip));
+        return new JobService.GeneratedDerivative(DerivativeKind.CLIP, key, "video/mp4", 0, 0, Files.size(clip));
     }
 
     private JobService.GeneratedDerivative store(JobService.WorkItem item, DerivativeKind kind,

@@ -1,24 +1,36 @@
 package com.narvalo.photoservice.storage;
 
 import lombok.extern.slf4j.Slf4j;
+import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.core.sync.ResponseTransformer;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CompletedMultipartUpload;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 
 /**
  * {@link ObjectStorage} on the AWS SDK v2. Works against AWS S3 and MinIO alike (see {@link StorageProperties}).
@@ -30,6 +42,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class S3ObjectStorage implements ObjectStorage {
 
     private static final int MAX_CACHED_URLS = 50_000;
+    static final long RANGE_BYTES = 8L * 1024 * 1024;
+    static final int PARALLEL_RANGES = 8;
     private static final String DERIVATIVES = "derivatives/";
     /** Originals and derivatives never change once written: let browsers keep them. */
     private static final String IMMUTABLE = "private, max-age=31536000, immutable";
@@ -114,15 +128,84 @@ public class S3ObjectStorage implements ObjectStorage {
         }
     }
 
+    /**
+     * Large objects come down as {@value #RANGE_BYTES}-byte ranges, {@value #PARALLEL_RANGES} at a time: one
+     * connection to S3 can be several times slower than the line (measured on the server: 0.9 MB/s for one
+     * connection, 4 MB/s for eight). Every range is pinned to the object's ETag, so a file replaced mid-download
+     * fails instead of mixing two versions.
+     */
     @Override
     public void download(String key, Path target) {
         try {
             Files.createDirectories(target.getParent());
             Path partial = target.resolveSibling(target.getFileName() + ".partial");
-            client.getObject(b -> b.bucket(bucket).key(key), ResponseTransformer.toFile(partial));
+            HeadObjectResponse head = client.headObject(b -> b.bucket(bucket).key(key));
+            if (head.contentLength() <= 2 * RANGE_BYTES) {
+                client.getObject(b -> b.bucket(bucket).key(key).ifMatch(head.eTag()),
+                        ResponseTransformer.toFile(partial));
+            } else {
+                downloadRanges(key, head.eTag(), head.contentLength(), partial);
+            }
             Files.move(partial, target, StandardCopyOption.REPLACE_EXISTING);
         } catch (java.io.IOException e) {
             throw new IllegalStateException("Could not write " + target, e);
+        }
+    }
+
+    private void downloadRanges(String key, String eTag, long size, Path partial) throws java.io.IOException {
+        Files.deleteIfExists(partial);
+        Semaphore permits = new Semaphore(PARALLEL_RANGES);
+        try (FileChannel file = FileChannel.open(partial, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+             ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<?>> ranges = new ArrayList<>();
+            for (long start = 0; start < size; start += RANGE_BYTES) {
+                long first = start;
+                long last = Math.min(start + RANGE_BYTES, size) - 1;
+                ranges.add(executor.submit(() -> {
+                    permits.acquire();
+                    try {
+                        downloadRange(key, eTag, first, last, file);
+                    } finally {
+                        permits.release();
+                    }
+                    return null;
+                }));
+            }
+            try {
+                for (Future<?> range : ranges) {
+                    range.get();
+                }
+            } catch (ExecutionException e) {
+                executor.shutdownNow();
+                if (e.getCause() instanceof RuntimeException runtime) {
+                    throw runtime;
+                }
+                throw new java.io.IOException("Downloading " + key + " failed", e.getCause());
+            } catch (InterruptedException e) {
+                executor.shutdownNow();
+                Thread.currentThread().interrupt();
+                throw new java.io.InterruptedIOException("Interrupted while downloading " + key);
+            }
+        }
+    }
+
+    private void downloadRange(String key, String eTag, long first, long last, FileChannel file)
+            throws java.io.IOException {
+        try (ResponseInputStream<GetObjectResponse> in = client.getObject(b -> b.bucket(bucket).key(key)
+                .ifMatch(eTag).range("bytes=" + first + "-" + last))) {
+            byte[] buffer = new byte[64 * 1024];
+            long position = first;
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                ByteBuffer chunk = ByteBuffer.wrap(buffer, 0, read);
+                while (chunk.hasRemaining()) {
+                    position += file.write(chunk, position);
+                }
+            }
+            if (position != last + 1) {
+                throw new java.io.IOException("S3 sent " + (position - first) + " bytes of " + key + " range "
+                        + first + "-" + last);
+            }
         }
     }
 

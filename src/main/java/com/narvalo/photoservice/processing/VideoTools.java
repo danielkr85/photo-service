@@ -26,6 +26,9 @@ public class VideoTools {
     private static final Pattern ISO6709 = Pattern.compile("^([+-]\\d+(?:\\.\\d+)?)([+-]\\d+(?:\\.\\d+)?)");
     /** Longest edge of playback copies. */
     private static final int PLAYBACK_MAX_EDGE = 1920;
+    static final int CLIP_FRAMES = 32;
+    static final int CLIP_FPS = 8;
+    static final int CLIP_EDGE = 240;
 
     private final String ffmpeg;
     private final String ffprobe;
@@ -133,6 +136,35 @@ public class VideoTools {
                 "-frames:v", "1", "-q:v", "2", out.toString()), Duration.ofMinutes(2));
         if (!result.ok() || !Files.exists(out) || Files.size(out) == 0) {
             throw new ToolFailedException("Could not extract a frame: " + result.summary(), result.detail());
+        }
+        return out;
+    }
+
+    /**
+     * A silent time-lapse of the whole video for the grid's hover preview: {@value #CLIP_FRAMES} frames spread
+     * evenly over it, played at {@value #CLIP_FPS} fps, short side {@value #CLIP_EDGE} px, H.264 (a few hundred KB
+     * at most). Long videos are sampled from keyframes only, so the whole file isn't decoded.
+     */
+    public Path hoverClip(Path video, VideoInfo info, Path dir) throws Exception {
+        requireAvailable();
+        Path out = dir.resolve("clip.mp4");
+        double seconds = info.durationMs() != null ? info.durationMs() / 1000.0 : 0;
+        // Source frames per second to keep: CLIP_FRAMES over the whole video (never more than the clip's own rate).
+        double rate = seconds > 0 ? Math.min(CLIP_FPS, CLIP_FRAMES / seconds) : CLIP_FPS;
+        String filter = String.format(Locale.ROOT,
+                "fps=%.5f,setpts=N/%d/TB,scale='if(gt(iw,ih),-2,%3$d)':'if(gt(iw,ih),%3$d,-2)'", rate, CLIP_FPS,
+                CLIP_EDGE);
+        List<String> command = new ArrayList<>(List.of(ffmpeg, "-v", "error", "-y"));
+        if (seconds > 4.0 * CLIP_FRAMES / CLIP_FPS) {
+            command.addAll(List.of("-skip_frame", "nokey"));
+        }
+        command.addAll(List.of("-i", video.toString(), "-map", "0:v:0", "-an", "-vf", filter,
+                "-frames:v", String.valueOf(CLIP_FRAMES), "-r", String.valueOf(CLIP_FPS), "-c:v", "libx264",
+                "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                "-map_metadata", "-1", out.toString()));
+        ExternalCommand.Result result = ExternalCommand.run(command, Duration.ofMinutes(10));
+        if (!result.ok() || !Files.exists(out) || Files.size(out) == 0) {
+            throw new ToolFailedException("Could not make the hover preview: " + result.summary(), result.detail());
         }
         return out;
     }

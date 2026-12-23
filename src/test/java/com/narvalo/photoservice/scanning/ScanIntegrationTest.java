@@ -77,6 +77,9 @@ class ScanIntegrationTest {
     @Autowired private ScanWalker walker;
     @Autowired private ProcessingProperties properties;
     @Autowired private S3Client s3;
+    @Autowired private com.narvalo.photoservice.processing.JobService jobService;
+    @Autowired private com.narvalo.photoservice.processing.VideoTools videoTools;
+    @Autowired private com.narvalo.photoservice.repository.MediaDerivativeRepository derivativeRepository;
 
     private MockMvc mockMvc;
     private User alice;
@@ -445,7 +448,7 @@ class ScanIntegrationTest {
     }
 
     @Test
-    void videoImport_getsPosterAndPlayback() throws Exception {
+    void videoImport_getsPosterPlaybackAndHoverClip() throws Exception {
         assumeTrue(TestVideos.ffmpegAvailable(), "ffmpeg is not installed");
         TestVideos.make(root.resolve("clip.mov"), TestVideos.hevc(), "creation_time=2021-05-06T07:08:09Z");
         TestVideos.make(root.resolve("clip.mp4"), TestVideos.h264());
@@ -480,7 +483,33 @@ class ScanIntegrationTest {
                 .andExpect(jsonPath("$.videoCodec").value("h264"))
                 .andReturn().getResponse().getContentAsString();
         assertThat((String) JsonPath.read(h264, "$.playbackUrl")).contains("/originals/");
-        call(get("/api/v1/media?type=VIDEO"), aliceToken).andExpect(jsonPath("$.items", hasSize(2)));
+        String list = call(get("/api/v1/media?type=VIDEO"), aliceToken)
+                .andExpect(jsonPath("$.items", hasSize(2)))
+                .andReturn().getResponse().getContentAsString();
+        // Both get a hover clip: small, silent, short side 240 px.
+        List<String> clips = JsonPath.read(list, "$.items[*].clipUrl");
+        assertThat(clips).allSatisfy(url -> assertThat(url).contains("/clip.mp4"));
+        var clip = fetch(clips.getFirst());
+        assertThat(clip.headers().firstValue("Content-Type")).hasValue("video/mp4");
+        assertThat(clip.body().length).isBetween(1, 300_000);
+        Path clipFile = Files.write(root.resolveSibling("clip-check.mp4"), clip.body());
+        var info = videoTools.probe(clipFile);
+        assertThat(info.height()).isEqualTo(240);
+        assertThat(info.audioCodec()).isNull();
+
+        // Videos from before hover clips get one at startup, without touching anything else about them.
+        UUID older = UUID.fromString(h264Id);
+        derivativeRepository.findByMediaId(older).stream()
+                .filter(d -> d.getKind() == com.narvalo.photoservice.entity.DerivativeKind.CLIP)
+                .forEach(derivativeRepository::delete);
+        int before = derivativeRepository.findByMediaId(older).size();
+        assertThat(jobService.queueMissingClips()).isEqualTo(1);
+        assertThat(jobService.queueMissingClips()).isZero(); // already queued
+        assertThat(mediaRepository.findById(older).orElseThrow().getStatus()).isEqualTo(MediaStatus.READY);
+        assertThat(worker.drain()).isEqualTo(1);
+        assertThat(derivativeRepository.findByMediaId(older)).hasSize(before + 1);
+        call(get("/api/v1/media/" + h264Id), aliceToken).andExpect(jsonPath("$.status").value("READY"));
+        assertThat(jobService.queueMissingClips()).isZero();
     }
 
     // --- helpers ---

@@ -155,13 +155,22 @@ public class MediaServiceImpl implements MediaService {
         return summarize(media, currentUser.id());
     }
 
-    /** Summaries with presigned thumbnail URLs, in the order given; one query for all the thumbnails. */
+    /**
+     * Summaries with presigned thumbnail (and video hover-clip) URLs, in the order given; one query for all their
+     * derivatives.
+     */
     private List<MediaSummaryDto> summarize(List<Media> media, long userId) {
-        Map<UUID, MediaDerivative> thumbs = derivatives(media.stream().map(Media::getId).toList(),
-                DerivativeKind.THUMB);
+        Map<UUID, Map<DerivativeKind, MediaDerivative>> files = media.isEmpty() ? Map.of()
+                : derivativeRepository.findByMediaIdInAndKindIn(media.stream().map(Media::getId).toList(),
+                        List.of(DerivativeKind.THUMB, DerivativeKind.CLIP)).stream()
+                        .collect(Collectors.groupingBy(MediaDerivative::getMediaId,
+                                Collectors.toMap(MediaDerivative::getKind, Function.identity())));
         return media.stream()
-                .map(m -> MediaMapper.toSummary(m, userId, presign(thumbs.get(m.getId())),
-                        processingProperties.trashRetention()))
+                .map(m -> {
+                    Map<DerivativeKind, MediaDerivative> own = files.getOrDefault(m.getId(), Map.of());
+                    return MediaMapper.toSummary(m, userId, presign(own.get(DerivativeKind.THUMB)),
+                            presign(own.get(DerivativeKind.CLIP)), processingProperties.trashRetention());
+                })
                 .toList();
     }
 
@@ -384,14 +393,6 @@ public class MediaServiceImpl implements MediaService {
             }
         }
         return tags;
-    }
-
-    private Map<UUID, MediaDerivative> derivatives(List<UUID> ids, DerivativeKind kind) {
-        if (ids.isEmpty()) {
-            return Map.of();
-        }
-        return derivativeRepository.findByMediaIdInAndKind(ids, kind).stream()
-                .collect(Collectors.toMap(MediaDerivative::getMediaId, Function.identity()));
     }
 
     private PresignedUrl presign(MediaDerivative derivative) {

@@ -6,6 +6,7 @@ import com.narvalo.photoservice.entity.ProcessingJob;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -62,4 +63,22 @@ public interface ProcessingJobRepository extends JpaRepository<ProcessingJob, Lo
     List<ProcessingJob> findFailed();
 
     List<ProcessingJob> findByMediaId(UUID mediaId);
+
+    /**
+     * One CLIP job for each ready video in the library that has no hover preview, no CLIP job yet (a failed one
+     * isn't tried again here; an admin can retry it) and nothing else queued or running.
+     *
+     * @return how many were queued
+     */
+    @Modifying
+    @Query(value = """
+            insert into processing_jobs (media_id, kind, status, attempts, run_after, created_at, updated_at)
+            select m.id, 'CLIP', 'PENDING', 0, :now, :now, :now
+              from media m
+             where m.type = 'VIDEO' and m.status = 'READY' and m.deleted_at is null
+               and not exists (select 1 from media_derivatives d where d.media_id = m.id and d.kind = 'CLIP')
+               and not exists (select 1 from processing_jobs j where j.media_id = m.id
+                                and (j.kind = 'CLIP' or j.status in ('PENDING', 'RUNNING')))
+            """, nativeQuery = true)
+    int queueMissingClips(@Param("now") Instant now);
 }

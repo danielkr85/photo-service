@@ -17,7 +17,11 @@ public interface MediaDerivativeRepository extends JpaRepository<MediaDerivative
     /** One kind only (e.g. the thumbnails of a page), rather than every derivative of every item. */
     List<MediaDerivative> findByMediaIdInAndKind(Collection<UUID> mediaIds, DerivativeKind kind);
 
+    List<MediaDerivative> findByMediaIdInAndKindIn(Collection<UUID> mediaIds, Collection<DerivativeKind> kinds);
+
     List<MediaDerivative> findByMediaId(UUID mediaId);
 
     void deleteByMediaId(UUID mediaId);
+
+    void deleteByMediaIdAndKind(UUID mediaId, DerivativeKind kind);
 }
