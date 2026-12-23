@@ -13,12 +13,16 @@ public final class ScanMapper {
     private ScanMapper() {}
 
     public static ScanResponseDto toDto(Scan s, Map<ScanClassification, Long> classifications, long newBytes,
-            ScanResponseDto.Imports imports) {
+            ScanResponseDto.Imports imports, ScanResponseDto.Reading reading) {
         return new ScanResponseDto(s.getId(), s.getSource(), s.getRoot(), s.getS3Bucket(), s.getS3Prefix(),
                 s.getStatus(),
                 new ScanResponseDto.Owner(s.getTargetOwner().getId(), s.getTargetOwner().getDisplayName()),
-                s.getFilesFound(), s.getFilesProcessed(), classifications, newBytes, imports, s.getError(),
+                s.getFilesFound(), s.getFilesProcessed(), reading, classifications, newBytes, imports, s.getError(),
                 s.getStartedAt(), s.getFinishedAt());
+    }
+
+    public static ScanResponseDto.Reading toDto(com.narvalo.photoservice.scanning.ScanWalker.Reading r) {
+        return new ScanResponseDto.Reading(r.path(), r.bytesRead(), r.size(), r.startedAt());
     }
 
     public static ScanItemDto toDto(ScanItem i, String matchedPath, boolean matchedInTrash) {

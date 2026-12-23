@@ -284,8 +284,11 @@ public class S3ObjectStorage implements ObjectStorage {
     }
 
     @Override
-    public java.io.InputStream open(String sourceBucket, String key) {
-        return client.getObject(b -> b.bucket(sourceBucket).key(key));
+    public java.io.InputStream open(String sourceBucket, String key, long size) throws java.io.IOException {
+        if (size <= 2 * RANGE_BYTES) {
+            return client.getObject(b -> b.bucket(sourceBucket).key(key));
+        }
+        return new RangedObjectStream(client, sourceBucket, key, size, RANGE_BYTES, PARALLEL_RANGES);
     }
 
     @Override

@@ -37,8 +37,11 @@ public interface ObjectStorage {
     /** Lists the objects below {@code prefix} in {@code bucket}, page by page. */
     void list(String bucket, String prefix, java.util.function.Consumer<StoredObject> consumer);
 
-    /** Streams an object of any bucket the credentials can read. The caller closes the stream. */
-    java.io.InputStream open(String bucket, String key);
+    /**
+     * Streams an object of any bucket the credentials can read, front to back; {@code size} is its listed size,
+     * and large objects are read over several connections at once. The caller closes the stream.
+     */
+    java.io.InputStream open(String bucket, String key, long size) throws java.io.IOException;
 
     /** The bucket the library lives in. */
     String bucket();

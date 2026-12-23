@@ -426,7 +426,8 @@ public class ScanServiceImpl implements ScanService {
                 imports.getOrDefault(ImportStatus.QUEUED, 0L), saved ? itemRepository.countUploading(scan.getId()) : 0,
                 imports.getOrDefault(ImportStatus.IMPORTED, 0L),
                 saved ? itemRepository.countImportedWithError(scan.getId()) : 0,
-                imports.getOrDefault(ImportStatus.FAILED, 0L)));
+                imports.getOrDefault(ImportStatus.FAILED, 0L)),
+                saved ? walker.reading(scan.getId()).map(ScanMapper::toDto).orElse(null) : null);
     }
 
     private void requireScan(Long id) {

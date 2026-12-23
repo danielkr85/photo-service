@@ -622,7 +622,7 @@ All endpoints are ADMIN only.
 {
   "id": 7, "source": "LOCAL", "root": "/import/old-laptop", "bucket": null, "prefix": null,
   "status": "COMPLETED", "targetOwner": { "id": 2, "displayName": "Alice" },
-  "filesFound": 1532, "filesProcessed": 1532,
+  "filesFound": 1532, "filesProcessed": 1532, "reading": null,
   "classifications": { "NEW": 410, "IN_LIBRARY": 980, "DUPLICATE_IN_SCAN": 97, "UNSUPPORTED": 44, "ERROR": 1 },
   "newBytes": 2147483648,
   "imports": { "queued": 0, "uploading": 0, "imported": 410, "withoutPreview": 0, "failed": 0 },
@@ -631,7 +631,10 @@ All endpoints are ADMIN only.
 ```
 
 `status`: `RUNNING`, `COMPLETED`, `FAILED` (`error` says why), `CANCELLED`. `filesFound` is known once a LOCAL/S3
-walk has counted the files; poll while `RUNNING`. `imports`: `queued` items not yet in the library, of which
+walk has counted the files; poll while `RUNNING` (`filesProcessed` is saved every 25 files or 5 seconds). Every file
+is read in full to hash it, so one large file can hold the count still for minutes: `reading` is the file a running
+LOCAL/S3 walk is reading, `{ "path", "bytesRead", "size", "startedAt" }`, else `null`. Cancelling takes effect
+within about 5 seconds, also in the middle of a file. `imports`: `queued` items not yet in the library, of which
 `uploading` are browser-scan files still being sent; `imported` items in the library, of which `withoutPreview` are
 still processing or failed processing (see [Admin jobs](#admin-jobs)); `failed` imports.
 

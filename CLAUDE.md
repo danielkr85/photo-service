@@ -80,7 +80,11 @@ interceptor). New DTOs are records.
   without its own (`ScanDateSource`; S3: `modification_time` tag → `year=/month=/day=` folder → stored time, see
   `CaptureDates`). Import: LOCAL/S3 create `IMPORTING` media + an
   IMPORT job (the processor copies the file in, re-checks the hash, then processes); BROWSER items are uploaded by
-  the admin for the target owner (`UploadService.startUploadFor`). Sources are never written to.
+  the admin for the target owner (`UploadService.startUploadFor`). Sources are never written to, and an S3 import
+  leaves their tags behind (copying tags needs `s3:PutObjectTagging`, which the service user doesn't have).
+  Walks hash every file through `ScanWalker.Tracked`: the file being read is on the scan (`reading`, kept in
+  memory), logged every 30 s, and checked for cancelling every 5 s; S3 objects over 16 MiB are read as parallel
+  ranges in order (`RangedObjectStream`).
 - **Presigned GETs** are cached in `S3ObjectStorage` and reused until a quarter of their TTL is left, so URLs
   stay stable and browsers cache images. Derivative keys get the longer `derivative-presign-ttl` (24 h).
   `download` fetches objects over 16 MiB as 8 MiB ranges, 8 at a time, pinned to the ETag: one connection to S3 ran

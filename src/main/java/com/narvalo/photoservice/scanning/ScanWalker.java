@@ -16,6 +16,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.FileVisitResult;
@@ -42,8 +43,11 @@ import java.util.function.Consumer;
 @RequiredArgsConstructor
 public class ScanWalker {
 
-    /** How often (in files) progress is saved and cancellation checked. */
+    /** Progress is saved and cancellation checked every this many files, or every {@link #SAVE_EVERY}. */
     private static final int PROGRESS_EVERY = 25;
+    private static final long SAVE_EVERY = java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+    /** While a file is being read, a log line this often; a read that took longer is logged when it ends. */
+    private static final long LOG_EVERY = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
 
     private final ScanRecorder recorder;
     private final ScanRepository scanRepository;
@@ -52,6 +56,7 @@ public class ScanWalker {
     private final Clock clock;
     private final ProcessingProperties properties;
     private final Map<Long, Thread> running = new ConcurrentHashMap<>();
+    private final Map<Long, Tracked> reading = new ConcurrentHashMap<>();
 
     /** What to walk: a folder (already checked to be below the import root) or a bucket prefix. */
     public record Target(long scanId, ScanSource source, Path folder, String bucket, String prefix) { }
@@ -60,6 +65,16 @@ public class ScanWalker {
         Thread thread = Thread.ofVirtual().name("scan-" + target.scanId()).unstarted(() -> run(target));
         running.put(target.scanId(), thread);
         thread.start();
+    }
+
+    /** The file a running scan is reading (to hash it) right now, and how far it has got. */
+    public record Reading(String path, long bytesRead, long size, Instant startedAt) { }
+
+    /** What a scan is reading right now; empty between files and when it isn't running. */
+    public Optional<Reading> reading(long scanId) {
+        Tracked tracked = reading.get(scanId);
+        return tracked == null ? Optional.empty()
+                : Optional.of(new Reading(tracked.path, tracked.read, tracked.size, tracked.startedAt));
     }
 
     /** Waits for a scan's walk to end (tests). */
@@ -97,6 +112,7 @@ public class ScanWalker {
             recorder.fail(target.scanId(), progress.processed, message(e));
         } finally {
             running.remove(target.scanId());
+            reading.remove(target.scanId());
         }
     }
 
@@ -120,7 +136,9 @@ public class ScanWalker {
                     sha256 = recorder.knownHash(target.scanId(), ScanSource.LOCAL, location, path, size, modified)
                             .orElse(null);
                     if (sha256 == null) {
-                        sha256 = Hashing.sha256(file);
+                        try (InputStream in = progress.track(path, size, Files.newInputStream(file))) {
+                            sha256 = Hashing.sha256(in, null);
+                        }
                     }
                 }
             } catch (IOException e) {
@@ -165,8 +183,11 @@ public class ScanWalker {
                 sha256 = recorder.knownHash(target.scanId(), ScanSource.S3, target.bucket(), o.key(), o.size(),
                         o.lastModified()).orElse(null);
                 if (sha256 == null) {
-                    try (InputStream in = storage.open(target.bucket(), o.key())) {
+                    try (InputStream in = progress.track(o.key(), o.size(),
+                            storage.open(target.bucket(), o.key(), o.size()))) {
                         sha256 = Hashing.sha256(in, null);
+                    } catch (Cancelled e) {
+                        throw e;
                     } catch (IOException | RuntimeException e) {
                         error = "Could not read the object: " + message(e);
                     }
@@ -232,6 +253,7 @@ public class ScanWalker {
     private final class Progress {
         private final long scanId;
         private int processed;
+        private long lastSave = System.nanoTime();
 
         Progress(long scanId) {
             this.scanId = scanId;
@@ -239,10 +261,92 @@ public class ScanWalker {
 
         void step() {
             processed++;
-            if (processed % PROGRESS_EVERY == 0 && !recorder.progress(scanId, processed)) {
+            if (processed % PROGRESS_EVERY == 0 || System.nanoTime() - lastSave >= SAVE_EVERY) {
+                save();
+            }
+        }
+
+        /** Saves the count and stops the walk if the scan was cancelled. */
+        void save() {
+            lastSave = System.nanoTime();
+            if (!recorder.progress(scanId, processed)) {
                 throw new Cancelled();
             }
         }
+
+        /** {@code in}, counted as {@code path} is read: shown on the scan, logged, and checked for cancelling. */
+        InputStream track(String path, long size, InputStream in) {
+            return new Tracked(this, path, size, in);
+        }
+    }
+
+    /** A file being hashed. Read and closed on the walk's thread; the scan page reads its fields. */
+    private final class Tracked extends FilterInputStream {
+        private final Progress progress;
+        private final String path;
+        private final long size;
+        private final Instant startedAt = clock.instant();
+        private final long started = System.nanoTime();
+        private long lastLog = started;
+        private volatile long read;
+
+        Tracked(Progress progress, String path, long size, InputStream in) {
+            super(in);
+            this.progress = progress;
+            this.path = path;
+            this.size = size;
+            reading.put(progress.scanId, this);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) {
+                counted(1);
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int n = super.read(buffer, offset, length);
+            if (n > 0) {
+                counted(n);
+            }
+            return n;
+        }
+
+        @Override
+        public void close() throws IOException {
+            reading.remove(progress.scanId, this);
+            long now = System.nanoTime();
+            if (now - started >= LOG_EVERY) {
+                log.info("Scan {}: read {} ({}) in {} s, {}", progress.scanId, path, megabytes(read),
+                        (now - started) / 1_000_000_000, rate(read, now - started));
+            }
+            super.close();
+        }
+
+        private void counted(int n) {
+            read += n;
+            long now = System.nanoTime();
+            if (now - lastLog >= LOG_EVERY) {
+                lastLog = now;
+                log.info("Scan {}: reading {}, {} of {} ({})", progress.scanId, path, megabytes(read),
+                        megabytes(size), rate(read, now - started));
+            }
+            if (now - progress.lastSave >= SAVE_EVERY) {
+                progress.save();
+            }
+        }
+    }
+
+    private static String megabytes(long bytes) {
+        return String.format(java.util.Locale.ROOT, "%.1f MB", bytes / 1e6);
+    }
+
+    private static String rate(long bytes, long nanos) {
+        return String.format(java.util.Locale.ROOT, "%.1f MB/s", nanos == 0 ? 0 : bytes * 1e3 / nanos);
     }
 
     private static final class Cancelled extends RuntimeException {

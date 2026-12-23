@@ -415,6 +415,7 @@ class ScanIntegrationTest {
                 .containsEntry("takenAtSource", "STORED");
         String csv = call(get("/api/v1/admin/scans/" + scanId + "/items.csv"), adminToken)
                 .andReturn().getResponse().getContentAsString();
+        call(get("/api/v1/admin/scans/" + scanId), adminToken).andExpect(jsonPath("$.reading").doesNotExist());
         assertThat(csv).contains(",taken_at,taken_at_source\r\n").contains(savedTime + ",MTIME_TAG\r\n");
 
         call(post("/api/v1/admin/scans/" + scanId + "/import"), adminToken, "{\"all\":true}")
