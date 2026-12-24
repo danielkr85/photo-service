@@ -8,6 +8,7 @@ import com.narvalo.photoservice.repository.ProcessingJobRepository;
 import com.narvalo.photoservice.repository.ScanItemRepository;
 import com.narvalo.photoservice.repository.ScanRepository;
 import com.narvalo.photoservice.repository.RefreshTokenRepository;
+import com.narvalo.photoservice.repository.SimilarDismissalRepository;
 import com.narvalo.photoservice.repository.TagRepository;
 import com.narvalo.photoservice.repository.UserRepository;
 import org.springframework.context.ApplicationContext;
@@ -30,6 +31,7 @@ public final class TestDatabase {
         context.getBean(MediaDerivativeRepository.class).deleteAllInBatch();
         context.getBean(ScanItemRepository.class).deleteAllInBatch();
         context.getBean(ScanRepository.class).deleteAllInBatch();
+        context.getBean(SimilarDismissalRepository.class).deleteAll(); // also clears similar_dismissal_items
         context.getBean(MediaRepository.class).deleteAll(); // also clears media_tags
         context.getBean(TagRepository.class).deleteAll(); // also clears tag_grants
         context.getBean(GroupRepository.class).deleteAll();

@@ -60,6 +60,8 @@ interceptor). New DTOs are records.
 - **Similar photos**: `PerceptualHash` (dHash of the thumbnail, stored in `media.dhash`), grouped in memory by
   `SimilarPhotoServiceImpl`: photos are bucketed by each of `distance + 1` hash slices and only bucket-mates are
   compared (pigeonhole: same result as all pairs, `SimilarPhotoServiceImplTest` proves it); null for videos.
+  A discarded suggestion is a `SimilarDismissal` (a set of photos, any admin's): two photos sharing one don't count as
+  alike, checked per pair while grouping.
 - **RAW** (`MediaFormats.isRaw`): shown through the largest embedded JPEG (`RawPreview` scans for JPEG markers), always
   resized with `JavaImageResizer` so the RAW file's orientation is applied.
 - **Uploads**: `POST /uploads` → presigned multipart part URLs (16 MiB parts) → browser PUTs to S3 →

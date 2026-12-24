@@ -412,7 +412,7 @@ who can see the item, its owner and admins included**, gets it locked until they
   request; keep it in memory only. It works for that user alone and isn't an access token.
 - Without it, a sensitive `MediaSummary` has `locked: true` and `null` for `title`, `thumbUrl` and `clipUrl`; everything
   that returns a `MediaDetail` gives 423 and changes nothing; `q` doesn't match sensitive items; similar photos come
-  without names and thumbnail.
+  without names, tags and thumbnail.
 - Marking needs a PIN to be set (400). Unmarking needs the unlock token (423). Bulk tags, trash and restore work on
   locked items.
 - Presigned URLs handed out while unlocked keep working until they expire: clients must stop showing them when they lock.
@@ -503,15 +503,23 @@ ADMIN only.
 | Method | Path | Body | Response |
 |---|---|---|---|
 | PUT | `/admin/media/{id}/owner` | `{ ownerId }` | 200 `MediaDetail` |
-| GET | `/admin/media/similar?distance=4` | — | 200 `{ totalGroups, groups: [ { photos: [ … ] } ] }` |
+| GET | `/admin/media/similar?distance=4` | — | 200 `{ totalGroups, groups: [ { dismissalId, mediaIds, photos: [ … ] } ] }` |
+| GET | `/admin/media/similar/dismissals` | — | 200, as above: the discarded suggestions, latest first |
+| POST | `/admin/media/similar/dismissals` | `{ mediaIds }` (2–10,000) | 201 `{ id }` |
+| DELETE | `/admin/media/similar/dismissals/{id}` | — | 204 (404 if unknown) |
 
 - **Transfer**: the item keeps its tags, so sharing doesn't change; the previous owner loses it unless it is shared
   with them. Unknown user → 404.
 - **Similar photos**: photos that look alike although their files differ (resized, re-compressed), by a 64-bit
   difference hash. `distance` is how many bits may differ, 0 (strictest) to 10 (else 400); photos of a different shape
-  are never grouped. At most 100 groups of 50 photos are returned (`totalGroups` counts all), largest picture first.
-  Each photo has `id, originalFilename, title, sizeBytes, mimeType, width, height, takenAt, ownerId, ownerName,
-  locked, thumbUrl`. Videos, trashed items and very plain pictures are left out.
+  are never grouped. At most 100 groups of 50 photos are returned (`totalGroups` counts all), largest picture first;
+  `mediaIds` lists all of a group's photos.
+  Each photo has `id, originalFilename, title, sizeBytes, mimeType, width, height, takenAt, day, ownerId, ownerName,
+  tags: [ { id, name } ], locked, thumbUrl`; `day` (yyyy-MM-dd, household time zone) fits the `from`/`to` filters of
+  `/media`. Videos, trashed items and very plain pictures are left out.
+- **Discarding a suggestion**: photos discarded together no longer count as alike, at any distance. Each can still be
+  suggested with others, so a copy added later brings up a group again. Unknown ids → 404. The list of discarded
+  suggestions leaves out those with fewer than two photos outside the trash; `dismissalId` is null everywhere else.
 
 ---
 

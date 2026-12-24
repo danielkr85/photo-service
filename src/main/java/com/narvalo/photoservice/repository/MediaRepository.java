@@ -57,6 +57,8 @@ public interface MediaRepository extends JpaRepository<Media, UUID>, JpaSpecific
             """)
     List<PhotoHash> findPhotoHashes();
 
-    @EntityGraph(attributePaths = "owner")
-    List<Media> findWithOwnerByIdIn(Collection<UUID> ids);
+    @EntityGraph(attributePaths = {"owner", "tags"})
+    List<Media> findWithOwnerAndTagsByIdIn(Collection<UUID> ids);
+
+    long countByIdIn(Collection<UUID> ids);
 }

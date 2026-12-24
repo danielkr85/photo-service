@@ -10,6 +10,7 @@ import com.narvalo.photoservice.entity.TakenAtSource;
 import com.narvalo.photoservice.entity.User;
 import com.narvalo.photoservice.entity.UserGroup;
 import com.narvalo.photoservice.entity.UserRole;
+import com.narvalo.photoservice.processing.ProcessingProperties;
 import com.narvalo.photoservice.processing.ProcessingWorker;
 import com.narvalo.photoservice.processing.TrashPurger;
 import com.narvalo.photoservice.repository.GroupRepository;
@@ -81,6 +82,7 @@ class LibraryCareIntegrationTest {
     @Autowired private ObjectStorage storage;
     @Autowired private UsageMeter usageMeter;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private ProcessingProperties processingProperties;
 
     private MockMvc mockMvc;
     private User alice;
@@ -461,6 +463,48 @@ class LibraryCareIntegrationTest {
 
         call(delete("/api/v1/media/" + small), adminToken).andExpect(status().isNoContent());
         call(get("/api/v1/admin/media/similar"), adminToken).andExpect(jsonPath("$.totalGroups").value(0));
+    }
+
+    @Test
+    void similarPhotos_discardedSuggestionStaysAwayUntilBroughtBack() throws Exception {
+        String large = upload(aliceToken, "large.jpg", picture(7, 1200, 800));
+        String small = upload(bobToken, "small.jpg", picture(7, 600, 400));
+        worker.drain();
+        shareWithFamily(large);
+        String both = "{\"mediaIds\":[\"" + large + "\",\"" + small + "\"]}";
+        String dismissals = "/api/v1/admin/media/similar/dismissals";
+        String day = mediaRepository.findById(UUID.fromString(large)).orElseThrow().getTakenAt()
+                .atZone(processingProperties.defaultZone()).toLocalDate().toString();
+        call(get("/api/v1/admin/media/similar"), adminToken)
+                .andExpect(jsonPath("$.groups[0].dismissalId").doesNotExist())
+                .andExpect(jsonPath("$.groups[0].mediaIds", hasSize(2)))
+                .andExpect(jsonPath("$.groups[0].photos[0].tags[0].name").value("shared"))
+                .andExpect(jsonPath("$.groups[0].photos[0].day").value(day));
+
+        call(post(dismissals), aliceToken, both).andExpect(status().isForbidden());
+        call(post(dismissals), adminToken, "{\"mediaIds\":[\"" + large + "\"]}").andExpect(status().isBadRequest());
+        call(post(dismissals), adminToken, "{\"mediaIds\":[\"" + large + "\",\"" + UUID.randomUUID() + "\"]}")
+                .andExpect(status().isNotFound());
+        Number id = JsonPath.read(call(post(dismissals), adminToken, both).andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString(), "$.id");
+
+        call(get("/api/v1/admin/media/similar?distance=10"), adminToken)
+                .andExpect(jsonPath("$.totalGroups").value(0));
+        call(get(dismissals), adminToken)
+                .andExpect(jsonPath("$.totalGroups").value(1))
+                .andExpect(jsonPath("$.groups[0].dismissalId").value(id))
+                .andExpect(jsonPath("$.groups[0].photos[0].id").value(large));
+
+        call(delete(dismissals + "/" + id), adminToken).andExpect(status().isNoContent());
+        call(delete(dismissals + "/" + id), adminToken).andExpect(status().isNotFound());
+        call(get("/api/v1/admin/media/similar"), adminToken).andExpect(jsonPath("$.totalGroups").value(1));
+
+        // Nothing left to bring back once one of two is in the trash; purging it takes it out of the dismissal.
+        call(post(dismissals), adminToken, both).andExpect(status().isCreated());
+        call(delete("/api/v1/media/" + small), adminToken).andExpect(status().isNoContent());
+        call(get(dismissals), adminToken).andExpect(jsonPath("$.totalGroups").value(0));
+        mediaRepository.deleteById(UUID.fromString(large));
+        assertThat(jdbc.queryForObject("select count(*) from similar_dismissal_items", Integer.class)).isEqualTo(1);
     }
 
     @Test

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
@@ -35,11 +36,26 @@ class SimilarPhotoServiceImplTest {
         }
 
         for (int distance = 0; distance <= SimilarPhotoServiceImpl.MAX_DISTANCE; distance++) {
-            assertThat(asSets(SimilarPhotoServiceImpl.group(photos, distance)))
+            assertThat(asSets(SimilarPhotoServiceImpl.group(photos, distance, Map.of())))
                     .as("distance %d", distance)
                     .isEqualTo(asSets(everyPair(photos, distance)));
         }
-        assertThat(SimilarPhotoServiceImpl.group(photos, 10)).isNotEmpty();
+        assertThat(SimilarPhotoServiceImpl.group(photos, 10, Map.of())).isNotEmpty();
+    }
+
+    @Test
+    void dismissedPairs_areNotAlikeButStillGroupWithOthers() {
+        PhotoHash a = new PhotoHash(UUID.randomUUID(), 0b0000L, 4000, 3000);
+        PhotoHash b = new PhotoHash(UUID.randomUUID(), 0b0001L, 4000, 3000);
+        PhotoHash c = new PhotoHash(UUID.randomUUID(), 0b0011L, 4000, 3000);
+        Map<UUID, Set<Long>> together = Map.of(a.id(), Set.of(1L), b.id(), Set.of(1L, 2L));
+
+        assertThat(SimilarPhotoServiceImpl.group(List.of(a, b), 4, together)).isEmpty();
+        assertThat(SimilarPhotoServiceImpl.group(List.of(a, b), 4, Map.of(a.id(), Set.of(1L), b.id(), Set.of(2L))))
+                .containsExactly(List.of(a.id(), b.id()));
+        // A copy that turned up later is a new suggestion.
+        assertThat(SimilarPhotoServiceImpl.group(List.of(a, b, c), 4, together))
+                .containsExactly(List.of(a.id(), b.id(), c.id()));
     }
 
     /** The straightforward version: compare every pair, union what matches. */
