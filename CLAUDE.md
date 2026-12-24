@@ -47,6 +47,11 @@ interceptor). New DTOs are records.
   (hourly) removes items after `app.processing.trash-retention`: S3 objects first, then the row, under a row lock.
   A trashed file still blocks duplicates (unique `sha256`); scans flag such matches with `matchedInTrash` so nobody
   deletes the last copy.
+- **Sensitive items** (`media.sensitive`, set by the owner): locked for everyone, admins included, until they enter
+  their own PIN (`users.pin_hash`, `PinService`). The PIN buys a 10-minute `UnlockTokens` JWT (own issuer, header
+  `X-Unlock-Token`); `CurrentUser.unlocked()` checks it. Locked items leave the service without URLs, title or file name:
+  in `MediaServiceImpl.summarize`, `detail` (423 `LockedException`), the text filter and `SimilarPhotoServiceImpl`.
+  **Anything new that presigns or names an item must check it too.**
 - **Days / timeline / facets**: `MediaStatistics` (Criteria aggregates over the same `Specification` as the listing).
   `GET /media/days` pages by day (cursor = a `yyyy-MM-dd`, older days only): per day the count and a stable sample
   ordered by `md5(uuid_send(id))` (the same every call, so browsers keep the thumbnails cached). A timeline month's

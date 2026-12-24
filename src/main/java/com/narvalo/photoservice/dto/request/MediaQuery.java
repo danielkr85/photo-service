@@ -16,6 +16,7 @@ import java.util.List;
  * @param q        text in title, description or file name
  * @param camera   exact camera model
  * @param hasLocation only items with GPS coordinates
+ * @param sensitive only items marked as sensitive
  * @param trash    list the trash instead of the library: the caller's own trashed items (admins: everyone's)
  */
 public record MediaQuery(
@@ -31,5 +32,6 @@ public record MediaQuery(
         String q,
         String camera,
         boolean hasLocation,
+        boolean sensitive,
         boolean trash) {
 }

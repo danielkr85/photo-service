@@ -449,6 +449,16 @@ class LibraryCareIntegrationTest {
                 .andExpect(jsonPath("$.groups[0].photos[1].ownerName").value("Bob"))
                 .andExpect(jsonPath("$.groups[0].photos[0].thumbUrl").isString());
 
+        // A sensitive one keeps its place, without its name or picture.
+        call(put("/api/v1/users/me/pin"), bobToken, "{\"pin\":\"2468\"}").andExpect(status().isNoContent());
+        call(post("/api/v1/media/bulk/sensitive"), bobToken, "{\"mediaIds\":[\"" + small + "\"],\"sensitive\":true}")
+                .andExpect(status().isOk());
+        call(get("/api/v1/admin/media/similar"), adminToken)
+                .andExpect(jsonPath("$.groups[0].photos[1].locked").value(true))
+                .andExpect(jsonPath("$.groups[0].photos[1].thumbUrl").doesNotExist())
+                .andExpect(jsonPath("$.groups[0].photos[1].originalFilename").doesNotExist())
+                .andExpect(jsonPath("$.groups[0].photos[0].thumbUrl").isString());
+
         call(delete("/api/v1/media/" + small), adminToken).andExpect(status().isNoContent());
         call(get("/api/v1/admin/media/similar"), adminToken).andExpect(jsonPath("$.totalGroups").value(0));
     }

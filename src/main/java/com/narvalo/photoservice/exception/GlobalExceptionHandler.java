@@ -59,6 +59,11 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.FORBIDDEN, ex.getMessage(), request, null);
     }
 
+    @ExceptionHandler(LockedException.class)
+    public ResponseEntity<ErrorResponseDto> handleLocked(LockedException ex, HttpServletRequest request) {
+        return build(HttpStatus.LOCKED, ex.getMessage(), request, null);
+    }
+
     /** Also reached from the auth rate-limit filter. */
     @ExceptionHandler(TooManyRequestsException.class)
     public ResponseEntity<ErrorResponseDto> handleTooManyRequests(TooManyRequestsException ex,

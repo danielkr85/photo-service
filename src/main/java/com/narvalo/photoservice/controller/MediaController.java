@@ -1,5 +1,6 @@
 package com.narvalo.photoservice.controller;
 
+import com.narvalo.photoservice.dto.request.BulkSensitiveRequestDto;
 import com.narvalo.photoservice.dto.request.BulkTagsRequestDto;
 import com.narvalo.photoservice.dto.request.MediaIdsRequestDto;
 import com.narvalo.photoservice.dto.request.MediaQuery;
@@ -102,6 +103,13 @@ public class MediaController {
         return ResponseEntity.ok(mediaService.bulkTags(request));
     }
 
+    /** Marks items as sensitive (needs a PIN to be set) or not (needs the caller to have unlocked). */
+    @PostMapping("/bulk/sensitive")
+    public ResponseEntity<UpdatedCountDto> bulkSensitive(@Valid @RequestBody BulkSensitiveRequestDto request) {
+        return ResponseEntity.ok(new UpdatedCountDto(
+                mediaService.setSensitive(request.mediaIds(), request.sensitive())));
+    }
+
     /** Moves the item to the trash; it is removed for good after the retention period. */
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> trash(@PathVariable UUID id) {
@@ -111,6 +119,7 @@ public class MediaController {
 
     @PostMapping("/{id}/restore")
     public ResponseEntity<MediaDetailDto> restore(@PathVariable UUID id) {
+        mediaService.getMedia(id); // a locked item can't be returned: refuse (423) before restoring it
         mediaService.restore(Set.of(id));
         return ResponseEntity.ok(mediaService.getMedia(id));
     }
@@ -137,11 +146,13 @@ public class MediaController {
             String q,
             String camera,
             Boolean hasLocation,
+            Boolean sensitive,
             Boolean trash) {
 
         MediaQuery toQuery(String cursor, int size) {
             return new MediaQuery(cursor, size, type, from, to, tags, tagMode, owner, Boolean.TRUE.equals(untagged),
-                    q, camera, Boolean.TRUE.equals(hasLocation), Boolean.TRUE.equals(trash));
+                    q, camera, Boolean.TRUE.equals(hasLocation), Boolean.TRUE.equals(sensitive),
+                    Boolean.TRUE.equals(trash));
         }
     }
 }

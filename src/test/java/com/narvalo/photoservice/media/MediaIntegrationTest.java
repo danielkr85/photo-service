@@ -42,13 +42,16 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -372,7 +375,123 @@ class MediaIntegrationTest {
         call(get("/api/v1/media/" + badId), aliceToken).andExpect(jsonPath("$.status").value("FAILED"));
     }
 
+    @Test
+    void sensitiveItems_giveNothingAwayUntilThePinIsEntered() throws Exception {
+        String id = upload(aliceToken, "secret.jpg", "image/jpeg", jpeg(64, 48), null);
+        String plain = upload(aliceToken, "plain.jpg", "image/jpeg", jpeg(65, 48), null);
+        worker.drain();
+        call(patch("/api/v1/media/" + id), aliceToken, "{\"title\":\"Surprise\"}").andExpect(status().isOk());
+
+        // Without a PIN the owner could never open them again.
+        markSensitive(aliceToken, true, id).andExpect(status().isBadRequest());
+        setPin(aliceToken, "{\"pin\":\"12a4\"}").andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fields[0].field").value("pin"));
+        setPin(aliceToken, "{\"pin\":\"2468\"}").andExpect(status().isNoContent());
+        call(get("/api/v1/users/me"), aliceToken).andExpect(jsonPath("$.pinSet").value(true));
+        markSensitive(aliceToken, true, id).andExpect(status().isOk()).andExpect(jsonPath("$.updated").value(1));
+
+        // Every way to an item's picture: no URL, no title, no file name.
+        for (String path : List.of("/api/v1/media?sensitive=true", "/api/v1/media/days?sensitive=true",
+                "/api/v1/media/summaries?ids=" + id)) {
+            call(get(path), aliceToken).andExpect(status().isOk())
+                    .andExpect(jsonPath("$..locked").value(contains(true)))
+                    .andExpect(jsonPath("$..sensitive").value(contains(true)))
+                    .andExpect(content().string(not(containsString("http"))))
+                    .andExpect(content().string(not(containsString("Surprise"))))
+                    .andExpect(content().string(not(containsString("secret"))));
+        }
+        call(get("/api/v1/media"), aliceToken).andExpect(jsonPath("$.items", hasSize(2)))
+                .andExpect(jsonPath("$.items[?(@.id=='" + plain + "')].locked").value(contains(false)));
+        call(get("/api/v1/media?q=surprise"), aliceToken).andExpect(jsonPath("$.items", hasSize(0)));
+        call(get("/api/v1/media/ids?q=secret"), aliceToken).andExpect(jsonPath("$", hasSize(0)));
+        call(get("/api/v1/media/" + id), aliceToken).andExpect(status().isLocked())
+                .andExpect(jsonPath("$.message").value("This item is sensitive. Enter your PIN to see it"));
+        call(patch("/api/v1/media/" + id), aliceToken, "{\"title\":\"x\"}").andExpect(status().isLocked());
+        call(put("/api/v1/media/" + id + "/tags"), aliceToken, "{\"tagIds\":[]}").andExpect(status().isLocked());
+        call(post("/api/v1/media/" + id + "/restore"), aliceToken).andExpect(status().isLocked());
+        // Someone at an unattended screen can't simply unmark it.
+        markSensitive(aliceToken, false, id).andExpect(status().isLocked());
+        // Admins are held to it too, with their own PIN.
+        call(get("/api/v1/media/" + id), adminToken).andExpect(status().isLocked());
+        call(put("/api/v1/admin/media/" + id + "/owner"), adminToken, "{\"ownerId\":" + bob.getId() + "}")
+                .andExpect(status().isLocked());
+        assertThat(mediaRepository.findById(UUID.fromString(id)).orElseThrow())
+                .satisfies(m -> assertThat(m.getTitle()).isEqualTo("Surprise"))
+                .satisfies(m -> assertThat(m.isSensitive()).isTrue());
+
+        // An access token isn't an unlock token, nor the other way round, and one user's doesn't work for another.
+        callUnlocked(get("/api/v1/media/" + id), aliceToken, aliceToken).andExpect(status().isLocked());
+        String unlock = unlock(aliceToken, "2468");
+        call(get("/api/v1/media"), unlock).andExpect(status().isUnauthorized());
+        callUnlocked(get("/api/v1/media/" + id), adminToken, unlock).andExpect(status().isLocked());
+
+        callUnlocked(get("/api/v1/media/" + id), aliceToken, unlock).andExpect(status().isOk())
+                .andExpect(jsonPath("$.sensitive").value(true)).andExpect(jsonPath("$.title").value("Surprise"))
+                .andExpect(jsonPath("$.previewUrl").isString());
+        callUnlocked(get("/api/v1/media?q=surprise"), aliceToken, unlock)
+                .andExpect(jsonPath("$.items[0].locked").value(false))
+                .andExpect(jsonPath("$.items[0].sensitive").value(true))
+                .andExpect(jsonPath("$.items[0].thumbUrl").isString());
+        markSensitive(bobToken, true, plain).andExpect(status().isBadRequest());
+        callUnlocked(post("/api/v1/media/bulk/sensitive").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"mediaIds\":[\"" + id + "\"],\"sensitive\":false}"), aliceToken, unlock)
+                .andExpect(status().isOk());
+        call(get("/api/v1/media/" + id), aliceToken).andExpect(status().isOk());
+    }
+
+    @Test
+    void sensitiveItems_onlyTheOwnerMarksThem() throws Exception {
+        String a = upload(aliceToken, "a.jpg", "image/jpeg", jpeg(33, 20), null);
+        String bobs = upload(bobToken, "b.jpg", "image/jpeg", jpeg(34, 20), null);
+        worker.drain();
+        setPin(aliceToken, "{\"pin\":\"2468\"}");
+        setPin(adminToken, "{\"pin\":\"1357\"}");
+        markSensitive(aliceToken, true, a, bobs).andExpect(status().isNotFound());
+        markSensitive(adminToken, true, a).andExpect(status().isForbidden());
+        call(get("/api/v1/media?sensitive=true"), adminToken).andExpect(jsonPath("$.items", hasSize(0)));
+    }
+
+    @Test
+    void pin_guessesAreLimited_andChangingItTakesThePinOrPassword() throws Exception {
+        call(post("/api/v1/users/me/unlock"), aliceToken, "{\"pin\":\"0000\"}").andExpect(status().isBadRequest());
+        setPin(aliceToken, "{\"pin\":\"2468\"}").andExpect(status().isNoContent());
+        setPin(aliceToken, "{\"pin\":\"1111\"}").andExpect(status().isBadRequest());
+        setPin(aliceToken, "{\"pin\":\"1111\",\"currentPin\":\"9999\"}").andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Current PIN is incorrect"));
+        setPin(aliceToken, "{\"pin\":\"1111\",\"currentPin\":\"2468\"}").andExpect(status().isNoContent());
+        setPin(aliceToken, "{\"pin\":\"3333\",\"password\":\"" + PASSWORD + "\"}").andExpect(status().isNoContent());
+
+        for (int i = 0; i < 5; i++) {
+            call(post("/api/v1/users/me/unlock"), aliceToken, "{\"pin\":\"0000\"}")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value("PIN is incorrect"));
+        }
+        call(post("/api/v1/users/me/unlock"), aliceToken, "{\"pin\":\"3333\"}")
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.message").value(containsString("PIN attempts")));
+        login("alice@example.com"); // signing in still works
+    }
+
     // --- helpers ---
+
+    private ResultActions setPin(String token, String json) throws Exception {
+        return call(put("/api/v1/users/me/pin"), token, json);
+    }
+
+    private String unlock(String token, String pin) throws Exception {
+        return JsonPath.read(call(post("/api/v1/users/me/unlock"), token, "{\"pin\":\"" + pin + "\"}")
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(), "$.unlockToken");
+    }
+
+    private ResultActions markSensitive(String token, boolean sensitive, String... ids) throws Exception {
+        return call(post("/api/v1/media/bulk/sensitive"), token,
+                "{\"mediaIds\":[\"" + String.join("\",\"", ids) + "\"],\"sensitive\":" + sensitive + "}");
+    }
+
+    private ResultActions callUnlocked(MockHttpServletRequestBuilder request, String token, String unlockToken)
+            throws Exception {
+        return call(request.header("X-Unlock-Token", unlockToken), token);
+    }
 
     /** The browser's side of an upload: start, PUT the single part to S3, complete. */
     private String upload(String token, String filename, String mime, byte[] bytes, Instant lastModified)

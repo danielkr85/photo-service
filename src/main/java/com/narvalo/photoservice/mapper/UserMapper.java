@@ -21,6 +21,7 @@ public final class UserMapper {
                 .enabled(user.isEnabled())
                 .passwordLogin(user.getPasswordHash() != null)
                 .googleLinked(user.getGoogleSubject() != null)
+                .pinSet(user.getPinHash() != null)
                 .createdAt(user.getCreatedAt())
                 .updatedAt(user.getUpdatedAt())
                 .build();

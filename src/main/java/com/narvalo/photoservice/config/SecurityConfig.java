@@ -4,6 +4,7 @@ import com.narvalo.photoservice.security.AuthRateLimitFilter;
 import com.narvalo.photoservice.security.AuthRequestRateLimiter;
 import com.narvalo.photoservice.security.GoogleIdTokenVerifier;
 import com.narvalo.photoservice.security.JwtTokenService;
+import com.narvalo.photoservice.security.UnlockTokens;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -36,6 +37,7 @@ import org.springframework.web.servlet.HandlerExceptionResolver;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.List;
 
 /**
@@ -131,6 +133,12 @@ public class SecurityConfig {
         return google.isConfigured()
                 ? GoogleIdTokenVerifier.forClientId(google.clientId())
                 : GoogleIdTokenVerifier.disabled();
+    }
+
+    /** Holds its own decoder for the same reason: an unlock token must never sign anyone in. */
+    @Bean
+    public UnlockTokens unlockTokens(SecurityProperties properties, Clock clock) {
+        return new UnlockTokens(secretKey(properties), clock);
     }
 
     /** Maps the token's {@code roles} claim to {@code ROLE_*} authorities. */

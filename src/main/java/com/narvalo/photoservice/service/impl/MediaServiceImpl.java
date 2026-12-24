@@ -20,6 +20,7 @@ import com.narvalo.photoservice.entity.MediaType;
 import com.narvalo.photoservice.entity.Tag;
 import com.narvalo.photoservice.entity.TakenAtSource;
 import com.narvalo.photoservice.entity.User;
+import com.narvalo.photoservice.exception.LockedException;
 import com.narvalo.photoservice.exception.ResourceNotFoundException;
 import com.narvalo.photoservice.mapper.MediaMapper;
 import com.narvalo.photoservice.processing.ProcessingProperties;
@@ -162,7 +163,7 @@ public class MediaServiceImpl implements MediaService {
 
     /**
      * Summaries with presigned thumbnail (and video hover-clip) URLs, in the order given; one query for all their
-     * derivatives.
+     * derivatives. Sensitive items the caller hasn't unlocked get no URLs and no title.
      */
     private List<MediaSummaryDto> summarize(List<Media> media, long userId) {
         Map<UUID, Map<DerivativeKind, MediaDerivative>> files = media.isEmpty() ? Map.of()
@@ -170,10 +171,14 @@ public class MediaServiceImpl implements MediaService {
                         List.of(DerivativeKind.THUMB, DerivativeKind.CLIP)).stream()
                         .collect(Collectors.groupingBy(MediaDerivative::getMediaId,
                                 Collectors.toMap(MediaDerivative::getKind, Function.identity())));
+        boolean unlocked = currentUser.unlocked();
         return media.stream()
                 .map(m -> {
+                    if (m.isSensitive() && !unlocked) {
+                        return MediaMapper.toSummary(m, userId, true, null, null, processingProperties.trashRetention());
+                    }
                     Map<DerivativeKind, MediaDerivative> own = files.getOrDefault(m.getId(), Map.of());
-                    return MediaMapper.toSummary(m, userId, presign(own.get(DerivativeKind.THUMB)),
+                    return MediaMapper.toSummary(m, userId, false, presign(own.get(DerivativeKind.THUMB)),
                             presign(own.get(DerivativeKind.CLIP)), processingProperties.trashRetention());
                 })
                 .toList();
@@ -241,6 +246,31 @@ public class MediaServiceImpl implements MediaService {
         }
         log.info("Bulk tag change on {} items: +{} -{}", items.size(), add.keySet(), remove);
         return new BulkTagsResponseDto(items.size());
+    }
+
+    @Override
+    @Transactional
+    public int setSensitive(Set<UUID> ids, boolean sensitive) {
+        if (sensitive) {
+            boolean pinSet = userRepository.findById(currentUser.id()).map(u -> u.getPinHash() != null).orElse(false);
+            if (!pinSet) {
+                throw new IllegalStateException("Choose a PIN first, or you couldn't open these items again");
+            }
+        } else if (!currentUser.unlocked()) {
+            throw new LockedException("Enter your PIN to unlock sensitive items first");
+        }
+        List<Media> items = ids.stream().map(this::requireEditable).toList();
+        Instant now = now();
+        int changed = 0;
+        for (Media media : items) {
+            if (media.isSensitive() != sensitive) {
+                media.setSensitive(sensitive);
+                media.setUpdatedAt(now);
+                changed++;
+            }
+        }
+        log.info("{} items marked sensitive={} by user {}", changed, sensitive, currentUser.id());
+        return changed;
     }
 
     @Override
@@ -329,9 +359,13 @@ public class MediaServiceImpl implements MediaService {
                 .and(filters(query, userId));
     }
 
+    /** The one place that hands out an item's details and files, so the lock on sensitive items is checked here. */
     private MediaDetailDto detail(UUID id) {
         Media media = mediaRepository.findWithOwnerAndTagsById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Media not found with ID: " + id));
+        if (media.isSensitive() && !currentUser.unlocked()) {
+            throw new LockedException("This item is sensitive. Enter your PIN to see it");
+        }
         Map<DerivativeKind, MediaDerivative> derivatives = derivativeRepository.findByMediaId(id).stream()
                 .collect(Collectors.toMap(MediaDerivative::getKind, Function.identity()));
         PresignedUrl original = storage.presignGet(media.getOriginalKey(), media.getOriginalFilename());
@@ -379,12 +413,18 @@ public class MediaServiceImpl implements MediaService {
         }
         if (StringUtils.hasText(query.q())) {
             spec = spec.and(matches(query.q()));
+            if (!currentUser.unlocked()) {
+                spec = spec.and(sensitive(false)); // a match would tell what a locked item is called
+            }
         }
         if (StringUtils.hasText(query.camera())) {
             spec = spec.and(takenWith(query.camera()));
         }
         if (query.hasLocation()) {
             spec = spec.and(hasLocation());
+        }
+        if (query.sensitive()) {
+            spec = spec.and(sensitive(true));
         }
         return spec;
     }

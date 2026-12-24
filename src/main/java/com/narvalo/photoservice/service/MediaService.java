@@ -36,7 +36,7 @@ public interface MediaService {
      */
     List<UUID> ownIds(MediaQuery query);
 
-    /** 404 if not visible. */
+    /** 404 if not visible, 423 if sensitive and not unlocked (so do all methods returning a {@link MediaDetailDto}). */
     MediaDetailDto getMedia(UUID id);
 
     /** 404 if not visible, 403 if not the owner. */
@@ -47,6 +47,14 @@ public interface MediaService {
 
     /** All-or-nothing over many items; same rules as {@link #setTags}. */
     BulkTagsResponseDto bulkTags(BulkTagsRequestDto request);
+
+    /**
+     * Marks items as sensitive or not; owner only, all-or-nothing. Marking takes a PIN (400 without one, or the
+     * items couldn't be opened again); unmarking reveals them, so the caller must have unlocked (423).
+     *
+     * @return how many changed
+     */
+    int setSensitive(Set<UUID> ids, boolean sensitive);
 
     /** Items per month for the same filters as {@link #listMedia} (cursor and size are ignored). */
     List<TimelineMonthDto> timeline(MediaQuery query);

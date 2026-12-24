@@ -120,6 +120,10 @@ public class Media {
     @Column(name = "deleted_at")
     private Instant deletedAt;
 
+    /** Shown as a padlock until the viewer enters their PIN. Set by the owner. */
+    @Column(name = "sensitive", nullable = false)
+    private boolean sensitive;
+
     /** Difference hash of the thumbnail (see {@code PerceptualHash}); null for videos and very plain pictures. */
     @Column(name = "dhash")
     private Long dhash;

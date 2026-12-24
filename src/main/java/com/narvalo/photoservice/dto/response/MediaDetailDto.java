@@ -13,6 +13,7 @@ import java.util.UUID;
  * the original under its file name; {@code playbackUrl} (READY videos only) streams a browser-playable version:
  * the H.264 copy if one was made, else the original. {@code canEdit} is true for the owner only (never in
  * the trash), {@code canTrash} for the owner and admins. {@code purgeAt}: set while the item is in the trash.
+ * Sensitive items the caller hasn't unlocked never get this far (423).
  */
 public record MediaDetailDto(
         UUID id,
@@ -22,6 +23,7 @@ public record MediaDetailDto(
         boolean mine,
         boolean canEdit,
         boolean canTrash,
+        boolean sensitive,
         Instant deletedAt,
         Instant purgeAt,
         String originalFilename,

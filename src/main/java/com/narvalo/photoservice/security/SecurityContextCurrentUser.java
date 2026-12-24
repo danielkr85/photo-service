@@ -1,16 +1,22 @@
 package com.narvalo.photoservice.security;
 
+import lombok.RequiredArgsConstructor;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 /**
  * {@link CurrentUser} backed by the access token in the {@code SecurityContext}; the token subject is the user id.
  */
 @Component
+@RequiredArgsConstructor
 public class SecurityContextCurrentUser implements CurrentUser {
+
+    private final UnlockTokens unlockTokens;
 
     @Override
     public Long id() {
@@ -26,5 +32,11 @@ public class SecurityContextCurrentUser implements CurrentUser {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         return authentication != null && authentication.getAuthorities().stream()
                 .anyMatch(authority -> "ROLE_ADMIN".equals(authority.getAuthority()));
+    }
+
+    @Override
+    public boolean unlocked() {
+        return RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes
+                && unlockTokens.isValid(attributes.getRequest().getHeader(UnlockTokens.HEADER), id());
     }
 }

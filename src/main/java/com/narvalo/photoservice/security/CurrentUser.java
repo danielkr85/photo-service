@@ -14,4 +14,7 @@ public interface CurrentUser {
 
     /** Whether the caller has the ADMIN role (from the access token). */
     boolean isAdmin();
+
+    /** Whether the request carries a current unlock token of the caller: they entered their PIN minutes ago. */
+    boolean unlocked();
 }

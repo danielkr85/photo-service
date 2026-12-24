@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * spread across IPs. Unknown emails are tracked the same way, so a lock never reveals whether an account exists.
  * While locked, even the correct password is refused. Google sign-in is unaffected.
  * <p>
- * Keys are normalized emails. State lives in memory: right for a single instance; a restart clears it.
+ * Keys are normalized emails, or {@code pin:<user id>} for the PIN that unlocks sensitive items. State lives in memory: right for a single instance; a restart clears it.
  */
 @Component
 @RequiredArgsConstructor
@@ -35,7 +35,7 @@ public class LoginAttemptThrottle {
         if (current != null && current.isLocked(now)) {
             Duration remaining = Duration.between(now, current.lockedUntil());
             long minutes = Math.max(1, (remaining.toSeconds() + 59) / 60);
-            throw new TooManyRequestsException("Too many failed sign-in attempts. Try again in " + minutes
+            throw new TooManyRequestsException("Too many failed " + (email.startsWith("pin:") ? "PIN" : "sign-in") + " attempts. Try again in " + minutes
                     + (minutes == 1 ? " minute." : " minutes."), remaining);
         }
     }

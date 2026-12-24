@@ -38,6 +38,10 @@ public class User {
     @Column(name = "password_hash")
     private String passwordHash;
 
+    /** BCrypt hash of the PIN that unlocks sensitive items; null until the user chooses one. */
+    @Column(name = "pin_hash")
+    private String pinHash;
+
     @Column(name = "google_subject", unique = true)
     private String googleSubject;
 

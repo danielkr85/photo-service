@@ -89,7 +89,8 @@ Validation errors (400) add `fields`:
 | 403 | Not allowed | You can see it but are not its owner (e.g. editing tags on someone else's photo); non-admin on `/admin/**`; Google user not registered |
 | 404 | Not found | Doesn't exist **or you have no access to it** — other users' data is reported as not found |
 | 409 | Conflict | Duplicate name/email, or deleting something still in use (e.g. a user who still owns media) |
-| 429 | Too many requests | Auth rate limit or sign-in lockout (see [Auth endpoints](#auth-endpoints)); `Retry-After` header gives the wait in seconds |
+| 423 | Locked | The item is [sensitive](#sensitive-items) and the request has no current unlock token |
+| 429 | Too many requests | Auth rate limit, or sign-in or PIN lockout (see [Auth endpoints](#auth-endpoints)); `Retry-After` header gives the wait in seconds |
 | 500 | Server error | Generic `"An unexpected error occurred"` |
 
 `message` is meant to be human-readable and can be shown to the user.
@@ -167,12 +168,18 @@ Google sign-in isn't configured on the server. Setup and an Angular snippet: [`d
 |---|---|---|---|
 | GET | `/users/me` | — | 200 `User` |
 | PUT | `/users/me/password` | `{ currentPassword, newPassword }` | 204 |
+| PUT | `/users/me/pin` | `{ pin, currentPin?, password? }` | 204 |
+| POST | `/users/me/unlock` | `{ pin }` | 200 `{ unlockToken, expiresAt }` |
 
 `newPassword`: 12–72 characters. A wrong `currentPassword` → 400 `"Current password is incorrect"`. Changing the
 password ends all of the user's sessions (refresh fails afterwards) — send them back to the login page.
 Google-only users (`passwordLogin: false`) can't use this endpoint.
 
-**`User`**: `{ id, email, displayName, role, enabled, passwordLogin, googleLinked, createdAt, updatedAt }`
+`pin` (4–12 digits) opens [sensitive items](#sensitive-items). The first one needs nothing else; replacing it takes
+`currentPin` or, if it was forgotten, the account `password` (else 400). Five wrong PINs or passwords in a row on these
+two endpoints → 429 for 15 minutes. `unlock` without a PIN set, or with a wrong one → 400.
+
+**`User`**: `{ id, email, displayName, role, enabled, passwordLogin, googleLinked, pinSet, createdAt, updatedAt }`
 
 ---
 
@@ -341,6 +348,7 @@ The browser sends file bytes **directly to S3** using presigned URLs; the API ne
 | PATCH | `/media/{id}` | `{ title?, description?, takenAt? }` | 200 `MediaDetail` (owner) |
 | PUT | `/media/{id}/tags` | `{ tagIds: number[] }` | 200 `MediaDetail` (owner; replaces all tags) |
 | POST | `/media/bulk/tags` | `{ mediaIds: uuid[], add?: number[], remove?: number[] }` | 200 `{ updated }` |
+| POST | `/media/bulk/sensitive` | `{ mediaIds: uuid[], sensitive: boolean }` (1–500) | 200 `{ updated }` (owner) |
 | GET | `/media/timeline` | the listing's filters | 200 `[ { month, count, cursor } ]` |
 | GET | `/media/facets` | — | 200 `{ cameras: string[] }` |
 | DELETE | `/media/{id}` | — | 204 (owner or admin; moves it to the [trash](#trash)) |
@@ -362,6 +370,7 @@ parameters are optional and combine with AND:
 | `q` | case-insensitive text in title, description or file name |
 | `camera` | exact camera model (see `/media/facets`) |
 | `hasLocation` | `true`: only items with GPS coordinates |
+| `sensitive` | `true`: only sensitive items |
 | `trash` | `true`: list the trash instead of the library |
 
 Paging is by keyset: items added while scrolling never shift or repeat pages. `nextCursor` is `null` on the last
@@ -394,6 +403,20 @@ Unknown tag id → 404 `"Tag not found with ID: <id>"`.
 **Bulk tags**: at most 500 items. All-or-nothing: every item must be yours (else 404/403 and nothing changes); a
 tag can't be both added and removed (400).
 
+### Sensitive items
+
+The owner marks items as sensitive with `/media/bulk/sensitive` (all-or-nothing, like bulk tags). From then on **everyone
+who can see the item, its owner and admins included**, gets it locked until they enter their own PIN:
+
+- `POST /users/me/unlock` returns an `unlockToken` valid for 10 minutes. Send it as `X-Unlock-Token` with every
+  request; keep it in memory only. It works for that user alone and isn't an access token.
+- Without it, a sensitive `MediaSummary` has `locked: true` and `null` for `title`, `thumbUrl` and `clipUrl`; everything
+  that returns a `MediaDetail` gives 423 and changes nothing; `q` doesn't match sensitive items; similar photos come
+  without names and thumbnail.
+- Marking needs a PIN to be set (400). Unmarking needs the unlock token (423). Bulk tags, trash and restore work on
+  locked items.
+- Presigned URLs handed out while unlocked keep working until they expire: clients must stop showing them when they lock.
+
 **Hover clips**: a video's `MediaSummary` carries `clipUrl`: a silent time-lapse of the whole video (32 frames at 8
 fps, short side 240 px, H.264 MP4, a few hundred KB) for grids to play while the pointer rests on it; `null` for
 photos and until it is made. Videos processed before hover clips existed get one in the background after the service
@@ -423,7 +446,8 @@ it (H.264 8-bit in MP4/MOV with AAC/MP3 or no audio), otherwise an H.264/AAC MP4
   "items": [ {
     "id": "6a1f…", "type": "PHOTO", "status": "READY", "takenAt": "2021-06-01T10:15:30Z",
     "width": 4032, "height": 3024, "durationMs": null, "title": null,
-    "ownerId": 2, "mine": true, "thumbUrl": "https://…", "purgeAt": null
+    "ownerId": 2, "mine": true, "sensitive": false, "locked": false, "thumbUrl": "https://…", "clipUrl": null,
+    "purgeAt": null
   } ],
   "nextCursor": "MjAyMS0wNi0wMVQxMDoxNTozMFp8NmExZi4uLg"
 }
@@ -437,7 +461,7 @@ it (H.264 8-bit in MP4/MOV with AAC/MP3 or no audio), otherwise an H.264/AAC MP4
 {
   "id": "6a1f…", "type": "PHOTO", "status": "READY",
   "owner": { "id": 2, "displayName": "Alice" }, "mine": true, "canEdit": true,
-  "canTrash": true, "deletedAt": null, "purgeAt": null,
+  "canTrash": true, "sensitive": false, "deletedAt": null, "purgeAt": null,
   "originalFilename": "IMG_0042.HEIC", "sizeBytes": 2483112, "mimeType": "image/heic",
   "width": 3024, "height": 4032, "durationMs": null,
   "takenAt": "2021-06-01T10:15:30Z", "takenAtSource": "EXIF",
@@ -487,7 +511,7 @@ ADMIN only.
   difference hash. `distance` is how many bits may differ, 0 (strictest) to 10 (else 400); photos of a different shape
   are never grouped. At most 100 groups of 50 photos are returned (`totalGroups` counts all), largest picture first.
   Each photo has `id, originalFilename, title, sizeBytes, mimeType, width, height, takenAt, ownerId, ownerName,
-  thumbUrl`. Videos, trashed items and very plain pictures are left out.
+  locked, thumbUrl`. Videos, trashed items and very plain pictures are left out.
 
 ---
 

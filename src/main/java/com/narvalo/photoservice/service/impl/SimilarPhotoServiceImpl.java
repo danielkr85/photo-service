@@ -8,6 +8,7 @@ import com.narvalo.photoservice.processing.PerceptualHash;
 import com.narvalo.photoservice.repository.MediaDerivativeRepository;
 import com.narvalo.photoservice.repository.MediaRepository;
 import com.narvalo.photoservice.repository.PhotoHash;
+import com.narvalo.photoservice.security.CurrentUser;
 import com.narvalo.photoservice.service.SimilarPhotoService;
 import com.narvalo.photoservice.storage.ObjectStorage;
 import lombok.RequiredArgsConstructor;
@@ -37,6 +38,7 @@ public class SimilarPhotoServiceImpl implements SimilarPhotoService {
     private final MediaRepository mediaRepository;
     private final MediaDerivativeRepository derivativeRepository;
     private final ObjectStorage storage;
+    private final CurrentUser currentUser;
 
     @Override
     public SimilarPhotosDto findSimilar(int distance) {
@@ -56,11 +58,12 @@ public class SimilarPhotoServiceImpl implements SimilarPhotoService {
         Map<UUID, String> thumbs = derivativeRepository.findByMediaIdInAndKind(ids, DerivativeKind.THUMB).stream()
                 .collect(Collectors.toMap(MediaDerivative::getMediaId,
                         d -> storage.presignGet(d.getS3Key(), null).url()));
+        boolean unlocked = currentUser.unlocked();
         Comparator<Media> bestFirst = Comparator.comparingLong(SimilarPhotoServiceImpl::pixels)
                 .thenComparingLong(Media::getSizeBytes).reversed();
         return new SimilarPhotosDto(groups.size(), shown.stream()
                 .map(group -> new SimilarPhotosDto.Group(group.stream().map(media::get).sorted(bestFirst)
-                        .map(m -> toDto(m, thumbs.get(m.getId())))
+                        .map(m -> toDto(m, m.isSensitive() && !unlocked, thumbs.get(m.getId())))
                         .toList()))
                 .toList());
     }
@@ -133,9 +136,10 @@ public class SimilarPhotoServiceImpl implements SimilarPhotoService {
         return m.getWidth() != null && m.getHeight() != null ? (long) m.getWidth() * m.getHeight() : 0;
     }
 
-    private static SimilarPhotosDto.Photo toDto(Media m, String thumbUrl) {
-        return new SimilarPhotosDto.Photo(m.getId(), m.getOriginalFilename(), m.getTitle(), m.getSizeBytes(),
+    private static SimilarPhotosDto.Photo toDto(Media m, boolean locked, String thumbUrl) {
+        return new SimilarPhotosDto.Photo(m.getId(), locked ? null : m.getOriginalFilename(),
+                locked ? null : m.getTitle(), m.getSizeBytes(),
                 m.getMimeType(), m.getWidth(), m.getHeight(), m.getTakenAt(), m.getOwner().getId(),
-                m.getOwner().getDisplayName(), thumbUrl);
+                m.getOwner().getDisplayName(), locked, locked ? null : thumbUrl);
     }
 }

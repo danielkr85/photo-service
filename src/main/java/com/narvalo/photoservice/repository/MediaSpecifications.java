@@ -74,6 +74,10 @@ public final class MediaSpecifications {
         return (root, query, cb) -> cb.isNotNull(root.get("latitude"));
     }
 
+    public static Specification<Media> sensitive(boolean sensitive) {
+        return (root, query, cb) -> cb.equal(root.get("sensitive"), sensitive);
+    }
+
     public static Specification<Media> ownedBy(long userId) {
         return (root, query, cb) -> cb.equal(root.get("owner").get("id"), userId);
     }

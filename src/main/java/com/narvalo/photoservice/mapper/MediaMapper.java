@@ -12,12 +12,13 @@ public final class MediaMapper {
 
     private MediaMapper() {}
 
-    public static MediaSummaryDto toSummary(Media m, long callerId, PresignedUrl thumb, PresignedUrl clip,
+    /** {@code locked}: leaves out everything that shows what a sensitive item is. */
+    public static MediaSummaryDto toSummary(Media m, long callerId, boolean locked, PresignedUrl thumb, PresignedUrl clip,
             Duration trashRetention) {
         Long ownerId = m.getOwner().getId();
         return new MediaSummaryDto(m.getId(), m.getType(), m.getStatus(), m.getTakenAt(), m.getWidth(),
-                m.getHeight(), m.getDurationMs(), m.getTitle(), ownerId, ownerId == callerId,
-                url(thumb), url(clip), purgeAt(m, trashRetention));
+                m.getHeight(), m.getDurationMs(), locked ? null : m.getTitle(), ownerId, ownerId == callerId, m.isSensitive(), locked,
+                locked ? null : url(thumb), locked ? null : url(clip), purgeAt(m, trashRetention));
     }
 
     public static MediaDetailDto toDetail(Media m, long callerId, boolean admin, Duration trashRetention,
@@ -27,7 +28,7 @@ public final class MediaMapper {
                 .map(PresignedUrl::expiresAt).min(Instant::compareTo).orElse(null);
         return new MediaDetailDto(m.getId(), m.getType(), m.getStatus(),
                 new MediaDetailDto.Owner(m.getOwner().getId(), m.getOwner().getDisplayName()),
-                mine, mine && m.getDeletedAt() == null, mine || admin, m.getDeletedAt(), purgeAt(m, trashRetention),
+                mine, mine && m.getDeletedAt() == null, mine || admin, m.isSensitive(), m.getDeletedAt(), purgeAt(m, trashRetention),
                 m.getOriginalFilename(), m.getSizeBytes(), m.getMimeType(), m.getWidth(), m.getHeight(),
                 m.getDurationMs(), m.getTakenAt(), m.getTakenAtSource(), m.getCameraMake(), m.getCameraModel(),
                 m.getLens(), m.getIso(), m.getFNumber(), m.getExposureTime(), m.getFocalLength(), m.getLatitude(),

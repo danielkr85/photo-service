@@ -26,6 +26,8 @@ public class UserResponseDto {
     private boolean passwordLogin;
     /** Whether a Google account is linked (set on the user's first Google sign-in). */
     private boolean googleLinked;
+    /** Whether the user has chosen a PIN for sensitive items. */
+    private boolean pinSet;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }
