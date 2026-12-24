@@ -336,6 +336,7 @@ The browser sends file bytes **directly to S3** using presigned URLs; the API ne
 | GET | `/media` | query below | 200 `MediaPage` |
 | GET | `/media/days` | `cursor`, `days`, `sample` + the listing's filters | 200 `MediaDaysPage` |
 | GET | `/media/summaries?ids=a,b,…` | — | 200 `MediaSummary[]` (1–100 ids) |
+| GET | `/media/ids` | the listing's filters | 200 `uuid[]` (your own items only) |
 | GET | `/media/{id}` | — | 200 `MediaDetail` |
 | PATCH | `/media/{id}` | `{ title?, description?, takenAt? }` | 200 `MediaDetail` (owner) |
 | PUT | `/media/{id}/tags` | `{ tagIds: number[] }` | 200 `MediaDetail` (owner; replaces all tags) |
@@ -377,6 +378,10 @@ pseudo-random but **the same on every call** (ordered by a hash of the id), so b
 **Summaries** (`GET /media/summaries`): the current `MediaSummary` of each given item you can see, in no particular
 order; items you can't see, in the trash or still uploading are left out. For refreshing items that are processing
 in one request. More than 100 ids → 400.
+
+**Ids** (`GET /media/ids`): the ids of **all** items matching the filters that are yours, newest first, not paged. For
+"select all": items shared with you are left out because only the owner can tag them. Send them to the bulk calls in
+batches of at most 500.
 
 **Timeline**: how many of the matching items were taken in each month (`month` is `yyyy-MM` in the household time
 zone), newest first, months without items left out. A month's `cursor` is a `GET /media/days` cursor (the first day

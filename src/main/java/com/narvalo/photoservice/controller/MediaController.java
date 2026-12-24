@@ -63,6 +63,12 @@ public class MediaController {
         return ResponseEntity.ok(mediaService.summaries(ids));
     }
 
+    /** The caller's own items among everything matching the filters: what "select all" selects. */
+    @GetMapping("/ids")
+    public ResponseEntity<List<UUID>> ownIds(Filters filters) {
+        return ResponseEntity.ok(mediaService.ownIds(filters.toQuery(null, 0)));
+    }
+
     /** Items per month, for jumping to a date. Takes the same filters as the listing. */
     @GetMapping("/timeline")
     public ResponseEntity<List<TimelineMonthDto>> timeline(Filters filters) {

@@ -51,6 +51,7 @@ interceptor). New DTOs are records.
   `GET /media/days` pages by day (cursor = a `yyyy-MM-dd`, older days only): per day the count and a stable sample
   ordered by `md5(uuid_send(id))` (the same every call, so browsers keep the thumbnails cached). A timeline month's
   cursor is a day cursor. `GET /media/summaries?ids=` refreshes up to 100 items in one call.
+  `GET /media/ids` lists the caller's own matches (ids only, unpaged) for the UI's "select all".
 - **Similar photos**: `PerceptualHash` (dHash of the thumbnail, stored in `media.dhash`), grouped in memory by
   `SimilarPhotoServiceImpl`: photos are bucketed by each of `distance + 1` hash slices and only bucket-mates are
   compared (pigeonhole: same result as all pairs, `SimilarPhotoServiceImplTest` proves it); null for videos.

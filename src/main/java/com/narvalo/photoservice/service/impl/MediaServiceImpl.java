@@ -155,6 +155,11 @@ public class MediaServiceImpl implements MediaService {
         return summarize(media, currentUser.id());
     }
 
+    @Override
+    public List<UUID> ownIds(MediaQuery query) {
+        return statistics.ids(listed(query).and(ownedBy(currentUser.id())));
+    }
+
     /**
      * Summaries with presigned thumbnail (and video hover-clip) URLs, in the order given; one query for all their
      * derivatives.

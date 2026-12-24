@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -249,6 +250,39 @@ class MediaIntegrationTest {
                 .andExpect(jsonPath("$.items[0].id").value(bobs));
         call(get("/api/v1/media?owner=others"), adminToken).andExpect(jsonPath("$.items", hasSize(3)));
         call(get("/api/v1/media?owner=" + bob.getId()), adminToken).andExpect(jsonPath("$.items", hasSize(1)));
+    }
+
+    @Test
+    void ids_areAllOfTheCallersOwnMatches() throws Exception {
+        Instant base = Instant.parse("2020-01-01T12:00:00Z");
+        List<String> alices = new ArrayList<>();
+        for (int i = 0; i < 120; i++) { // more than any page
+            alices.add(saveReadyMedia(alice, base.minusSeconds(i)).getId().toString());
+        }
+        Media bobs = saveReadyMedia(bob, base);
+        Media trashed = saveReadyMedia(alice, base.plusSeconds(60));
+        trashed.setDeletedAt(base);
+        mediaRepository.save(trashed);
+        Media unfinished = saveReadyMedia(alice, base.plusSeconds(120));
+        unfinished.setStatus(MediaStatus.UPLOADING);
+        mediaRepository.save(unfinished);
+
+        call(get("/api/v1/media/ids"), aliceToken).andExpect(status().isOk())
+                .andExpect(jsonPath("$").value(alices));
+        call(get("/api/v1/media/ids"), bobToken)
+                .andExpect(jsonPath("$", contains(bobs.getId().toString())));
+        // Admins see everything but can only tag their own items.
+        call(get("/api/v1/media/ids"), adminToken).andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(0)));
+        call(get("/api/v1/media/ids?owner=others"), aliceToken).andExpect(jsonPath("$", hasSize(0)));
+        call(get("/api/v1/media/ids?type=VIDEO"), aliceToken).andExpect(jsonPath("$", hasSize(0)));
+
+        // Filters narrow it like the listing, and the result can go straight to the bulk calls.
+        Number tag = createTag("trip");
+        call(post("/api/v1/media/bulk/tags"), aliceToken, "{\"mediaIds\":[\"" + alices.get(0) + "\",\""
+                + alices.get(7) + "\"],\"add\":[" + tag + "]}").andExpect(status().isOk());
+        call(get("/api/v1/media/ids?tags=" + tag), aliceToken)
+                .andExpect(jsonPath("$", contains(alices.get(0), alices.get(7))));
+        call(get("/api/v1/media/ids?untagged=true"), aliceToken).andExpect(jsonPath("$", hasSize(118)));
     }
 
     @Test

@@ -14,6 +14,7 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.UUID;
 
 /** Aggregates over media. Callers pass the access rule ({@link MediaSpecifications#visibleTo}) in the filter. */
 @Repository
@@ -74,6 +75,17 @@ public class MediaStatistics {
                 .orderBy(cb.asc(cb.function("md5", String.class,
                         cb.function("uuid_send", byte[].class, media.get("id")))));
         return entityManager.createQuery(query).setMaxResults(limit).getResultList();
+    }
+
+    /** The ids of all matching items, newest first, without loading the items themselves. */
+    public List<UUID> ids(Specification<Media> filter) {
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<UUID> query = cb.createQuery(UUID.class);
+        Root<Media> media = query.from(Media.class);
+        query.select(media.get("id"))
+                .where(filter.toPredicate(media, query, cb))
+                .orderBy(cb.desc(media.get("takenAt")), cb.desc(media.get("id")));
+        return entityManager.createQuery(query).getResultList();
     }
 
     /** The distinct camera models among the matching items, alphabetically. */

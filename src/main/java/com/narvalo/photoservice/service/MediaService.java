@@ -30,6 +30,12 @@ public interface MediaService {
     /** Current summaries of the given items the caller can see (others are left out), e.g. to refresh statuses. */
     List<MediaSummaryDto> summaries(List<UUID> ids);
 
+    /**
+     * The ids of every item that {@link #listMedia} would list for these filters and that the caller owns (so may
+     * tag), newest first. Cursor and size are ignored.
+     */
+    List<UUID> ownIds(MediaQuery query);
+
     /** 404 if not visible. */
     MediaDetailDto getMedia(UUID id);
 
