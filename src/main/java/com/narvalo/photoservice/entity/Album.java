@@ -41,6 +41,14 @@ public class Album {
     @Column(name = "theme", nullable = false)
     private String theme;
 
+    /** The look the site takes on while the album is open; null keeps the viewer's own. */
+    @Column(name = "site_palette")
+    private String sitePalette;
+
+    /** "light" or "dark"; null keeps the viewer's own. */
+    @Column(name = "site_brightness")
+    private String siteBrightness;
+
     @ColumnTransformer(write = "?::jsonb")
     @Column(name = "pages", nullable = false, columnDefinition = "jsonb")
     private String pages;

@@ -2,6 +2,7 @@ package com.narvalo.photoservice.dto.response;
 
 import com.narvalo.photoservice.dto.album.AlbumMusicDto;
 import com.narvalo.photoservice.dto.album.AlbumPageDto;
+import com.narvalo.photoservice.dto.album.AlbumSiteThemeDto;
 import com.narvalo.photoservice.entity.MediaType;
 
 import java.time.Instant;
@@ -18,6 +19,7 @@ public record AlbumDto(
         String title,
         String description,
         String theme,
+        AlbumSiteThemeDto siteTheme,
         String ownerName,
         boolean mine,
         boolean canEdit,

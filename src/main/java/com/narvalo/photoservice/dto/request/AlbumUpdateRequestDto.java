@@ -3,6 +3,7 @@ package com.narvalo.photoservice.dto.request;
 import com.narvalo.photoservice.dto.album.AlbumFormats;
 import com.narvalo.photoservice.dto.album.AlbumMusicDto;
 import com.narvalo.photoservice.dto.album.AlbumPageDto;
+import com.narvalo.photoservice.dto.album.AlbumSiteThemeDto;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -26,6 +27,10 @@ public record AlbumUpdateRequestDto(
         @NotNull(message = "Theme is required")
         @Pattern(regexp = AlbumFormats.NAME, message = "Invalid theme")
         String theme,
+
+        @NotNull(message = "Site theme is required")
+        @Valid
+        AlbumSiteThemeDto siteTheme,
 
         @NotNull(message = "Pages are required")
         @Size(min = 1, max = 60, message = "An album has 1 to 60 pages")

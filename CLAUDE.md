@@ -25,7 +25,7 @@ interceptor). New DTOs are records.
 
 ## Domain (so far)
 - **User**: copied from finances (email lower-cased + unique, BCrypt `passwordHash` nullable for Google-only users,
-  `googleSubject`, `role`, `enabled`). Roles: ALBUM_VIEWER (only albums, no PIN), USER (library, PIN, makes albums), ADMIN.
+  `googleSubject`, `role`, `enabled`, `themePalette` + `themeBrightness`: how they like the site to look, null until chosen). Roles: ALBUM_VIEWER (only albums, no PIN), USER (library, PIN, makes albums), ADMIN.
   `SecurityConfig` ends with `anyRequest().hasAnyRole(USER, ADMIN)`, so new endpoints are closed to
   ALBUM_VIEWER unless opened on purpose. No public sign-up; bootstrap admin from `APP_ADMIN_EMAIL` /
   `APP_ADMIN_PASSWORD`. Deleting a user removes their refresh tokens and group memberships; 409 while they own
@@ -59,6 +59,8 @@ interceptor). New DTOs are records.
   **album owner's own** items, inside the album; others' items stay with whoever sees them anyway, and their elements are
   stripped for non-editors. ALBUM_VIEWERs have no PIN, so sensitive items are left out for them altogether. People who only have the album never get an original's URL or file name: videos without a
   playback copy get one (a `PLAYBACK` job: lossless, without metadata), queued on save and at startup.
+  `siteTheme` (`site_palette`, `site_brightness`) is the look the client gives the whole site while the album is open; a
+  `MEDIA` element's `crop` says which part of the picture its frame shows.
   `version` guards content saves (409); take the row lock before reading the album.
 - **Days / timeline / facets**: `MediaStatistics` (Criteria aggregates over the same `Specification` as the listing).
   `GET /media/days` pages by day (cursor = a `yyyy-MM-dd`, older days only): per day the count and a stable sample

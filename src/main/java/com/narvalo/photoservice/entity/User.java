@@ -42,6 +42,13 @@ public class User {
     @Column(name = "pin_hash")
     private String pinHash;
 
+    /** The site's look, null until the user chooses one: a palette the client knows, and "light", "dark" or "auto". */
+    @Column(name = "theme_palette")
+    private String themePalette;
+
+    @Column(name = "theme_brightness")
+    private String themeBrightness;
+
     @Column(name = "google_subject", unique = true)
     private String googleSubject;
 

@@ -1,5 +1,6 @@
 package com.narvalo.photoservice.dto.response;
 
+import com.narvalo.photoservice.dto.UserThemeDto;
 import com.narvalo.photoservice.entity.UserRole;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -28,6 +29,8 @@ public class UserResponseDto {
     private boolean googleLinked;
     /** Whether the user has chosen a PIN for sensitive items. */
     private boolean pinSet;
+    /** The look the user chose for the site; null if they never did. */
+    private UserThemeDto theme;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

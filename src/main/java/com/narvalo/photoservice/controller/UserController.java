@@ -1,5 +1,6 @@
 package com.narvalo.photoservice.controller;
 
+import com.narvalo.photoservice.dto.UserThemeDto;
 import com.narvalo.photoservice.dto.request.ChangePasswordRequestDto;
 import com.narvalo.photoservice.dto.request.PinRequestDto;
 import com.narvalo.photoservice.dto.request.UnlockRequestDto;
@@ -31,6 +32,12 @@ public class UserController {
     @GetMapping
     public ResponseEntity<UserResponseDto> getCurrentUser() {
         return ResponseEntity.ok(userService.getCurrentUser());
+    }
+
+    /** Saves the look the user chose for the site, so it follows them to their other devices. */
+    @PutMapping("/theme")
+    public ResponseEntity<UserResponseDto> setTheme(@Valid @RequestBody UserThemeDto request) {
+        return ResponseEntity.ok(userService.setTheme(request));
     }
 
     /** Changes the password and signs the user out of every session once their access token expires. */

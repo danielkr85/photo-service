@@ -1,5 +1,6 @@
 package com.narvalo.photoservice.service.impl;
 
+import com.narvalo.photoservice.dto.UserThemeDto;
 import com.narvalo.photoservice.dto.request.ChangePasswordRequestDto;
 import com.narvalo.photoservice.dto.request.CreateUserRequestDto;
 import com.narvalo.photoservice.dto.request.UpdateUserRequestDto;
@@ -50,6 +51,15 @@ public class UserServiceImpl implements UserService {
     @Override
     public UserResponseDto getCurrentUser() {
         return UserMapper.toResponse(findUser(currentUser.id()));
+    }
+
+    @Override
+    @Transactional
+    public UserResponseDto setTheme(UserThemeDto theme) {
+        User user = findUser(currentUser.id());
+        user.setThemePalette(theme.palette());
+        user.setThemeBrightness(theme.brightness());
+        return UserMapper.toResponse(userRepository.saveAndFlush(user));
     }
 
     @Override

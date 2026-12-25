@@ -84,7 +84,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                         // Everyone: their own account, and the albums they may see (AlbumService checks which).
-                        .requestMatchers("/api/v1/users/me", "/api/v1/users/me/password").authenticated()
+                        .requestMatchers("/api/v1/users/me", "/api/v1/users/me/password", "/api/v1/users/me/theme")
+                        .authenticated()
                         .requestMatchers("/api/v1/albums/sharing-options").hasAnyRole("USER", "ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/v1/albums", "/api/v1/albums/{id}").authenticated()
                         // Changing albums, the library, the PIN and everything added later: closed to ALBUM_VIEWER unless listed above.

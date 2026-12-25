@@ -282,6 +282,45 @@ class AlbumIntegrationTest {
     }
 
     @Test
+    void saving_keepsTheSiteThemeAndHowPhotosAreCropped() throws Exception {
+        String id = createAlbum(creator);
+        UUID photo = saveReady(carol).getId();
+        call(get("/api/v1/albums/" + id), creator)
+                .andExpect(jsonPath("$.siteTheme.palette").value(nullValue()))
+                .andExpect(jsonPath("$.siteTheme.brightness").value(nullValue()));
+
+        String body = updateBody(1, photo)
+                .replace("\"siteTheme\":{}", "\"siteTheme\":{\"palette\":\"meadow\",\"brightness\":\"dark\"}")
+                .replace("\"caption\"", "\"crop\":{\"x\":0.25,\"y\":1,\"zoom\":2.5},\"caption\"");
+        for (String[] change : new String[][] {
+                {"\"dark\"", "\"auto\""}, {"\"meadow\"", "\"Mea dow\""}, {"\"x\":0.25", "\"x\":1.1"},
+                {"\"zoom\":2.5", "\"zoom\":0.5"}, {"\"zoom\":2.5", "\"zoom\":null"}}) {
+            call(put("/api/v1/albums/" + id), creator, body.replace(change[0], change[1]))
+                    .andExpect(status().isBadRequest());
+        }
+        call(put("/api/v1/albums/" + id), creator, body).andExpect(status().isOk());
+        call(get("/api/v1/albums/" + id), creator)
+                .andExpect(jsonPath("$.siteTheme.palette").value("meadow"))
+                .andExpect(jsonPath("$.siteTheme.brightness").value("dark"))
+                .andExpect(jsonPath("$.pages[0].elements[0].crop.x").value(0.25))
+                .andExpect(jsonPath("$.pages[0].elements[0].crop.zoom").value(2.5));
+    }
+
+    @Test
+    void theme_isRememberedPerUser_albumsOnlyAccountsIncluded() throws Exception {
+        call(get("/api/v1/users/me"), viewer).andExpect(jsonPath("$.theme").value(nullValue()));
+        call(put("/api/v1/users/me/theme"), viewer, "{\"palette\":\"ocean\",\"brightness\":\"auto\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.theme.palette").value("ocean"));
+        call(get("/api/v1/users/me"), viewer).andExpect(jsonPath("$.theme.brightness").value("auto"));
+        call(get("/api/v1/users/me"), user).andExpect(jsonPath("$.theme").value(nullValue()));
+        for (String bad : List.of("{\"palette\":\"ocean\"}", "{\"palette\":\"O cean\",\"brightness\":\"dark\"}",
+                "{\"palette\":\"ocean\",\"brightness\":\"dim\"}")) {
+            call(put("/api/v1/users/me/theme"), viewer, bad).andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
     void rolesDecide_whoMayKeepEditing_andOwnersOfAlbumsCantBeDeleted() throws Exception {
         String id = createAlbum(creator);
         call(delete("/api/v1/admin/users/" + carol.getId()), admin).andExpect(status().isConflict())
@@ -383,7 +422,7 @@ class AlbumIntegrationTest {
 
     private static String updateBody(int version, UUID... media) {
         return "{\"version\":" + version + ",\"title\":\"Christmas 2026\",\"description\":null,"
-                + "\"theme\":\"christmas\",\"pages\":" + pages(media) + ",\"music\":{\"kind\":\"NONE\"}}";
+                + "\"theme\":\"christmas\",\"siteTheme\":{},\"pages\":" + pages(media) + ",\"music\":{\"kind\":\"NONE\"}}";
     }
 
     private static String pages(UUID... media) {

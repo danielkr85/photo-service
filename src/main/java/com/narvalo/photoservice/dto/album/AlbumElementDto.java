@@ -13,7 +13,7 @@ import java.util.UUID;
  * Something placed on a page. {@code x}/{@code y} is the upper left corner before turning it by {@code rotation}
  * degrees around its centre; it may stick out over the page's edge.
  * <ul>
- * <li>MEDIA: {@code mediaId}, with a {@code frame} and {@code caption} (both optional).
+ * <li>MEDIA: {@code mediaId}, with a {@code frame}, {@code crop} and {@code caption} (all optional).
  * <li>STICKER: {@code sticker}.
  * <li>TEXT: {@code text}, {@code font}, {@code fontSize}, {@code color}.
  * </ul>
@@ -54,6 +54,9 @@ public record AlbumElementDto(
         @Valid
         Frame frame,
 
+        @Valid
+        Crop crop,
+
         @Size(max = 200, message = "Captions can have at most 200 characters")
         String caption,
 
@@ -88,4 +91,25 @@ public record AlbumElementDto(
             @DecimalMin(value = "0", message = "Frames can't be narrower than 0")
             @DecimalMax(value = "80", message = "Frames can be at most 80 wide")
             Double width) { }
+
+    /**
+     * Which part of the picture shows in the frame, null for the middle at its smallest. The picture always fills the
+     * frame; {@code zoom} enlarges it from there, and {@code x}/{@code y} say how far across what sticks out the frame
+     * lies: 0 shows the left/upper edge, 1 the right/lower one.
+     */
+    public record Crop(
+            @NotNull(message = "Crop x is required")
+            @DecimalMin(value = "0", message = "Crop x must be between 0 and 1")
+            @DecimalMax(value = "1", message = "Crop x must be between 0 and 1")
+            Double x,
+
+            @NotNull(message = "Crop y is required")
+            @DecimalMin(value = "0", message = "Crop y must be between 0 and 1")
+            @DecimalMax(value = "1", message = "Crop y must be between 0 and 1")
+            Double y,
+
+            @NotNull(message = "Zoom is required")
+            @DecimalMin(value = "1", message = "Zoom must be between 1 and 5")
+            @DecimalMax(value = "5", message = "Zoom must be between 1 and 5")
+            Double zoom) { }
 }

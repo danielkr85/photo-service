@@ -1,5 +1,6 @@
 package com.narvalo.photoservice.service;
 
+import com.narvalo.photoservice.dto.UserThemeDto;
 import com.narvalo.photoservice.dto.request.ChangePasswordRequestDto;
 import com.narvalo.photoservice.dto.request.CreateUserRequestDto;
 import com.narvalo.photoservice.dto.request.UpdateUserRequestDto;
@@ -13,6 +14,9 @@ import java.util.List;
 public interface UserService {
 
     UserResponseDto getCurrentUser();
+
+    /** Remembers how the caller likes the site to look. */
+    UserResponseDto setTheme(UserThemeDto theme);
 
     /**
      * Changes the caller's password and revokes all of their refresh tokens.

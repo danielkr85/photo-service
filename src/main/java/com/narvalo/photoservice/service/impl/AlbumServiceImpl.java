@@ -3,6 +3,7 @@ package com.narvalo.photoservice.service.impl;
 import com.narvalo.photoservice.dto.album.AlbumElementDto;
 import com.narvalo.photoservice.dto.album.AlbumMusicDto;
 import com.narvalo.photoservice.dto.album.AlbumPageDto;
+import com.narvalo.photoservice.dto.album.AlbumSiteThemeDto;
 import com.narvalo.photoservice.dto.request.AlbumCreateRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumSharingRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumSongRequestDto;
@@ -188,6 +189,8 @@ public class AlbumServiceImpl implements AlbumService {
         album.setTitle(request.title().strip());
         album.setDescription(StringUtils.hasText(request.description()) ? request.description().strip() : null);
         album.setTheme(request.theme());
+        album.setSitePalette(request.siteTheme().palette());
+        album.setSiteBrightness(request.siteTheme().brightness());
         album.setPages(JSON.writeValueAsString(only(request.pages(), placed)));
         album.setMusicKind(request.music().kind());
         album.setMusicTune(request.music().kind() == MusicKind.TUNE ? request.music().tune() : null);
@@ -441,6 +444,7 @@ public class AlbumServiceImpl implements AlbumService {
                 album.getGroups().stream().map(AlbumServiceImpl::option).sorted(BY_NAME).toList(),
                 album.getUsers().stream().map(AlbumServiceImpl::option).sorted(BY_NAME).toList()) : null;
         return new AlbumDto(album.getId(), album.getTitle(), album.getDescription(), album.getTheme(),
+                new AlbumSiteThemeDto(album.getSitePalette(), album.getSiteBrightness()),
                 album.getOwner().getDisplayName(), mine(album), editor, album.getVersion(),
                 editor ? pages : only(pages, seen), items,
                 new AlbumMusicDto(album.getMusicKind(), album.getMusicTune()), songs, sharing,

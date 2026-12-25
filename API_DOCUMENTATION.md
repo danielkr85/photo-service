@@ -101,7 +101,7 @@ Validation errors (400) add `fields`:
 
 | Enum | Values |
 |---|---|
-| `UserRole` | `ALBUM_VIEWER` (only `/albums` they were given, `/users/me` and `/users/me/password`; 403 everywhere else, the PIN included), `USER` (the library, and making and sharing albums), `ADMIN` (everything) |
+| `UserRole` | `ALBUM_VIEWER` (only `/albums` they were given, `/users/me`, `/users/me/password` and `/users/me/theme`; 403 everywhere else, the PIN included), `USER` (the library, and making and sharing albums), `ADMIN` (everything) |
 | `MediaType` | `PHOTO`, `VIDEO` |
 | `MediaStatus` | `UPLOADING` (bytes not all sent), `IMPORTING` (a scan import is copying the file in), `PROCESSING` (thumbnails being made), `READY`, `FAILED` (original kept, no thumbnails; see `processingError`) |
 | `TakenAtSource` | `EXIF` (the file's own capture time), `FILE_MTIME` (the file's last-modified time), `FOLDER` (noon of the day in an imported file's `year=/month=/day=` folders), `UPLOAD` (upload time), `MANUAL` (set by the owner) |
@@ -168,6 +168,7 @@ Google sign-in isn't configured on the server. Setup and an Angular snippet: [`d
 |---|---|---|---|
 | GET | `/users/me` | — | 200 `User` |
 | PUT | `/users/me/password` | `{ currentPassword, newPassword }` | 204 |
+| PUT | `/users/me/theme` | `{ palette, brightness }` | 200 `User` |
 | PUT | `/users/me/pin` | `{ pin, currentPin?, password? }` | 204 |
 | POST | `/users/me/unlock` | `{ pin }` | 200 `{ unlockToken, expiresAt }` |
 
@@ -175,11 +176,14 @@ Google sign-in isn't configured on the server. Setup and an Angular snippet: [`d
 password ends all of the user's sessions (refresh fails afterwards) — send them back to the login page.
 Google-only users (`passwordLogin: false`) can't use this endpoint.
 
+`theme` is how the user likes the site to look, on every device: `palette` is a name only the client knows (lower-case
+letters, digits, hyphens), `brightness` is `light`, `dark` or `auto` (follow the device). Null in `User` until chosen.
+
 `pin` (4–12 digits) opens [sensitive items](#sensitive-items). The first one needs nothing else; replacing it takes
 `currentPin` or, if it was forgotten, the account `password` (else 400). Five wrong PINs or passwords in a row on these
 two endpoints → 429 for 15 minutes. `ALBUM_VIEWER` accounts have no PIN (403). `unlock` without a PIN set, or with a wrong one → 400.
 
-**`User`**: `{ id, email, displayName, role, enabled, passwordLogin, googleLinked, pinSet, createdAt, updatedAt }`
+**`User`**: `{ id, email, displayName, role, enabled, passwordLogin, googleLinked, pinSet, theme, createdAt, updatedAt }`
 
 ---
 
@@ -509,7 +513,7 @@ user; everything else takes the role `USER` or `ADMIN` (403).
 | GET | `/albums` | — | 200 `AlbumSummary[]`, latest change first |
 | GET | `/albums/{id}` | — | 200 `Album` |
 | POST | `/albums` | `{ title, theme, pages }` | 201 `Album` |
-| PUT | `/albums/{id}` | `{ version, title, description, theme, pages, music }` | 200 `Album` (409 if `version` is outdated) |
+| PUT | `/albums/{id}` | `{ version, title, description, theme, siteTheme, pages, music }` | 200 `Album` (409 if `version` is outdated) |
 | DELETE | `/albums/{id}` | — | 204 (its items stay in the library; its songs are deleted) |
 | GET | `/albums/sharing-options` | — | 200 `{ groups: [ { id, name } ], users: [ { id, name } ] }` |
 | PUT | `/albums/{id}/sharing` | `{ groupIds, userIds }` (replaced as a whole) | 200 `Album` |
@@ -529,8 +533,10 @@ elements, with no matching entry in `items` for those they can't see. [Sensitive
 `locked`, without URLs, until the viewer unlocks them with their own PIN; an `ALBUM_VIEWER` has none, so for them
 sensitive items are left out as if they weren't there.
 
-**`Album`**: `{ id, title, description, theme, ownerName, mine, canEdit, version, pages, items, music, songs, sharing,
-createdAt, updatedAt }`. `sharing` (`{ groups, users }`, as in the options) is null unless `canEdit`.
+**`Album`**: `{ id, title, description, theme, siteTheme, ownerName, mine, canEdit, version, pages, items, music, songs,
+sharing, createdAt, updatedAt }`. `sharing` (`{ groups, users }`, as in the options) is null unless `canEdit`.
+- `siteTheme`: `{ palette, brightness }`, the look the whole site takes on while the album is open. `palette` as in
+  [`/users/me/theme`](#current-user), `brightness` is `light` or `dark`; null keeps the viewer's own. Both null at first.
 - `items`: `{ id, type, width, height, durationMs, opened, sensitive, locked, thumbUrl, previewUrl, clipUrl,
   playbackUrl }`. `playbackUrl` is null for photos, and for people who only have the album until a copy without the
   original's metadata (location, camera) has been made.
@@ -544,7 +550,10 @@ updatedAt }`. The cover is the first item the caller may see.
 **Pages** (1–60): `{ id, background: { color, pattern }, transition, elements }`. A page is 1200 × 900 units. Up to 80 elements,
 later ones on top: `{ id, kind, x, y, width, height, rotation, … }`, where `x`/`y` is the upper left corner before
 turning by `rotation` degrees around the centre. By `kind`:
-- `MEDIA`: `mediaId`, `frame` (`{ style, color, width }`, width 0–80; or null), `caption` (≤ 200 or null)
+- `MEDIA`: `mediaId`, `frame` (`{ style, color, width }`, width 0–80; or null), `caption` (≤ 200 or null),
+  `crop` (`{ x, y, zoom }`, or null for the middle): the part of the picture in the frame. The picture always fills the
+  frame; `zoom` (1–5) enlarges it from there, and `x`/`y` (0–1) place the frame across what sticks out: 0 shows the
+  left/upper edge, 1 the right/lower one
 - `STICKER`: `sticker` (`theme/name`)
 - `TEXT`: `text` (≤ 500), `font`, `fontSize` (8–300), `color`
 

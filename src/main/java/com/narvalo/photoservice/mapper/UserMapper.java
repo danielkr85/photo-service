@@ -1,5 +1,6 @@
 package com.narvalo.photoservice.mapper;
 
+import com.narvalo.photoservice.dto.UserThemeDto;
 import com.narvalo.photoservice.dto.response.UserResponseDto;
 import com.narvalo.photoservice.entity.User;
 
@@ -22,6 +23,8 @@ public final class UserMapper {
                 .passwordLogin(user.getPasswordHash() != null)
                 .googleLinked(user.getGoogleSubject() != null)
                 .pinSet(user.getPinHash() != null)
+                .theme(user.getThemePalette() == null ? null
+                        : new UserThemeDto(user.getThemePalette(), user.getThemeBrightness()))
                 .createdAt(user.getCreatedAt())
                 .updatedAt(user.getUpdatedAt())
                 .build();
