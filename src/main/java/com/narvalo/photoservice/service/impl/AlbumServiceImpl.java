@@ -398,6 +398,10 @@ public class AlbumServiceImpl implements AlbumService {
                 if (!complete) {
                     throw new IllegalArgumentException("Element " + e.id() + " is incomplete for its kind");
                 }
+                AlbumElementDto.Trim trim = e.trim();
+                if (trim != null && trim.endMs() - trim.startMs() < AlbumElementDto.Trim.MIN_LENGTH_MS) {
+                    throw new IllegalArgumentException("A part of a video must be at least half a second long");
+                }
             }
         }
     }

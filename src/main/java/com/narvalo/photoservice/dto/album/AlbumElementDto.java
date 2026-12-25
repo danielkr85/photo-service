@@ -3,6 +3,7 @@ package com.narvalo.photoservice.dto.album;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
@@ -13,7 +14,8 @@ import java.util.UUID;
  * Something placed on a page. {@code x}/{@code y} is the upper left corner before turning it by {@code rotation}
  * degrees around its centre; it may stick out over the page's edge.
  * <ul>
- * <li>MEDIA: {@code mediaId}, with a {@code frame}, {@code crop} and {@code caption} (all optional).
+ * <li>MEDIA: {@code mediaId}, with a {@code frame}, {@code crop}, {@code trim} and {@code caption} (all
+ * optional).
  * <li>STICKER: {@code sticker}.
  * <li>TEXT: {@code text}, {@code font}, {@code fontSize}, {@code color}.
  * </ul>
@@ -56,6 +58,9 @@ public record AlbumElementDto(
 
         @Valid
         Crop crop,
+
+        @Valid
+        Trim trim,
 
         @Size(max = 200, message = "Captions can have at most 200 characters")
         String caption,
@@ -112,4 +117,17 @@ public record AlbumElementDto(
             @DecimalMin(value = "1", message = "Zoom must be between 1 and 5")
             @DecimalMax(value = "5", message = "Zoom must be between 1 and 5")
             Double zoom) { }
+
+    /** The part of a video that plays in the album, in milliseconds from its start; null for all of it. */
+    public record Trim(
+            @NotNull(message = "The start of the part is required")
+            @Min(value = 0, message = "A part can't start before the video")
+            Long startMs,
+
+            @NotNull(message = "The end of the part is required")
+            Long endMs) {
+
+        /** Shorter ones would only flicker. */
+        public static final long MIN_LENGTH_MS = 500;
+    }
 }

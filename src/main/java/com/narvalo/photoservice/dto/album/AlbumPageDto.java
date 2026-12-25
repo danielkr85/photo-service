@@ -24,12 +24,18 @@ public record AlbumPageDto(
         @Size(max = 80, message = "A page holds at most 80 elements")
         List<@NotNull @Valid AlbumElementDto> elements) {
 
-    /** {@code pattern}: a pattern the client draws over the colour; null for none. */
+    /**
+     * {@code pattern}: a pattern the client draws over the colour; {@code animation}: what moves over both, behind the
+     * elements (falling snow). Null for none.
+     */
     public record Background(
             @NotNull(message = "Background colour is required")
             @Pattern(regexp = AlbumFormats.COLOR, message = "Colours must look like #a1b2c3")
             String color,
 
             @Pattern(regexp = AlbumFormats.NAME, message = "Invalid background pattern")
-            String pattern) { }
+            String pattern,
+
+            @Pattern(regexp = AlbumFormats.NAME, message = "Invalid background animation")
+            String animation) { }
 }

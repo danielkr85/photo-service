@@ -1,7 +1,7 @@
 package com.narvalo.photoservice.dto.album;
 
 /**
- * What album values may look like. Names of themes, frames, patterns, stickers and tunes are the client's business;
+ * What album values may look like. Names of themes, frames, patterns, animations, stickers and tunes are the client's business;
  * the service only makes sure they are harmless words (they end up in CSS classes and file paths).
  */
 public final class AlbumFormats {

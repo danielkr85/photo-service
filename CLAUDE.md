@@ -60,7 +60,8 @@ interceptor). New DTOs are records.
   stripped for non-editors. ALBUM_VIEWERs have no PIN, so sensitive items are left out for them altogether. People who only have the album never get an original's URL or file name: videos without a
   playback copy get one (a `PLAYBACK` job: lossless, without metadata), queued on save and at startup.
   `siteTheme` (`site_palette`, `site_brightness`) is the look the client gives the whole site while the album is open; a
-  `MEDIA` element's `crop` says which part of the picture its frame shows.
+  `MEDIA` element's `crop` says which part of the picture its frame shows, its `trim` which part of a video plays (the
+  client seeks; no file is cut, so it hides nothing).
   `version` guards content saves (409); take the row lock before reading the album.
 - **Days / timeline / facets**: `MediaStatistics` (Criteria aggregates over the same `Specification` as the listing).
   `GET /media/days` pages by day (cursor = a `yyyy-MM-dd`, older days only): per day the count and a stable sample

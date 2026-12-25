@@ -307,6 +307,29 @@ class AlbumIntegrationTest {
     }
 
     @Test
+    void saving_keepsBackgroundAnimationsAndPartsOfVideos() throws Exception {
+        String id = createAlbum(creator);
+        UUID video = saveReady(carol).getId();
+        call(get("/api/v1/albums/" + id), creator)
+                .andExpect(jsonPath("$.pages[0].background.animation").value(nullValue()));
+        String body = updateBody(1, video)
+                .replaceAll("(\"background\":\\{[^}]*)}", "$1,\"animation\":\"snow\"}")
+                .replace("\"caption\"", "\"trim\":{\"startMs\":1500,\"endMs\":4000},\"caption\"");
+        for (String[] change : new String[][] {
+                {"\"animation\":\"snow\"", "\"animation\":\"Sn ow\""}, {"\"startMs\":1500", "\"startMs\":-1"},
+                {"\"startMs\":1500", "\"startMs\":null"}, {"\"endMs\":4000", "\"endMs\":1900"}}) {
+            assertThat(body).contains(change[0]);
+            call(put("/api/v1/albums/" + id), creator, body.replace(change[0], change[1]))
+                    .andExpect(status().isBadRequest());
+        }
+        call(put("/api/v1/albums/" + id), creator, body).andExpect(status().isOk());
+        call(get("/api/v1/albums/" + id), creator)
+                .andExpect(jsonPath("$.pages[0].background.animation").value("snow"))
+                .andExpect(jsonPath("$.pages[0].elements[0].trim.startMs").value(1500))
+                .andExpect(jsonPath("$.pages[0].elements[0].trim.endMs").value(4000));
+    }
+
+    @Test
     void theme_isRememberedPerUser_albumsOnlyAccountsIncluded() throws Exception {
         call(get("/api/v1/users/me"), viewer).andExpect(jsonPath("$.theme").value(nullValue()));
         call(put("/api/v1/users/me/theme"), viewer, "{\"palette\":\"ocean\",\"brightness\":\"auto\"}")

@@ -547,17 +547,19 @@ sharing, createdAt, updatedAt }`. `sharing` (`{ groups, users }`, as in the opti
 **`AlbumSummary`**: `{ id, title, description, theme, ownerName, mine, canEdit, shared, pageCount, coverColor, coverUrl,
 updatedAt }`. The cover is the first item the caller may see.
 
-**Pages** (1–60): `{ id, background: { color, pattern }, transition, elements }`. A page is 1200 × 900 units. Up to 80 elements,
+**Pages** (1–60): `{ id, background: { color, pattern, animation }, transition, elements }`. A page is 1200 × 900 units. Up to 80 elements,
 later ones on top: `{ id, kind, x, y, width, height, rotation, … }`, where `x`/`y` is the upper left corner before
 turning by `rotation` degrees around the centre. By `kind`:
 - `MEDIA`: `mediaId`, `frame` (`{ style, color, width }`, width 0–80; or null), `caption` (≤ 200 or null),
   `crop` (`{ x, y, zoom }`, or null for the middle): the part of the picture in the frame. The picture always fills the
   frame; `zoom` (1–5) enlarges it from there, and `x`/`y` (0–1) place the frame across what sticks out: 0 shows the
-  left/upper edge, 1 the right/lower one
+  left/upper edge, 1 the right/lower one. `trim` (`{ startMs, endMs }`, at least 500 ms apart, or null for all): the
+  part of a video that the client plays. Only a matter of showing: `playbackUrl` is still the whole video
 - `STICKER`: `sticker` (`theme/name`)
 - `TEXT`: `text` (≤ 500), `font`, `fontSize` (8–300), `color`
 
-`transition` is how the page appears when it is turned to (null: the client's default). Themes, patterns, transitions,
+`animation` is what moves over the background, behind the elements (null: nothing).
+`transition` is how the page appears when it is turned to (null: the client's default). Themes, patterns, animations, transitions,
 frame styles, stickers, fonts and tunes are names (lower-case letters, digits, hyphens) that only the
 client gives a meaning. Colours are `#rrggbb` in lower case. Newly placed items must be visible to the caller and
 `READY` (404 otherwise); items already on the pages may stay whoever saves, and those purged meanwhile are dropped.
