@@ -79,7 +79,8 @@ class AuthServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        SecurityProperties properties = new SecurityProperties("unused", Duration.ofMinutes(15), REFRESH_TTL, true,
+        SecurityProperties properties = new SecurityProperties("unused", Duration.ofMinutes(15), REFRESH_TTL,
+                Duration.ofDays(365), true,
                 List.of(), new SecurityProperties.BootstrapAdmin(null, null), new SecurityProperties.Google(null),
                 new SecurityProperties.RateLimit(20, 5, Duration.ofMinutes(15)));
         authService = new AuthServiceImpl(userRepository, refreshTokenRepository, passwordEncoder, jwtTokenService,

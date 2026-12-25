@@ -2,6 +2,7 @@ package com.narvalo.photoservice.controller;
 
 import com.narvalo.photoservice.config.SecurityProperties;
 import com.narvalo.photoservice.dto.request.GoogleLoginRequestDto;
+import com.narvalo.photoservice.dto.request.LinkLoginRequestDto;
 import com.narvalo.photoservice.dto.request.LoginRequestDto;
 import com.narvalo.photoservice.dto.response.AccessTokenResponseDto;
 import com.narvalo.photoservice.service.AuthService;
@@ -43,6 +44,12 @@ public class AuthController {
     @PostMapping("/google")
     public ResponseEntity<AccessTokenResponseDto> loginWithGoogle(@Valid @RequestBody GoogleLoginRequestDto request) {
         return withRefreshCookie(authService.loginWithGoogle(request));
+    }
+
+    /** Signs in with a personal link (albums-only accounts). A POST, so that link previews don't sign in. */
+    @PostMapping("/link")
+    public ResponseEntity<AccessTokenResponseDto> loginWithLink(@Valid @RequestBody LinkLoginRequestDto request) {
+        return withRefreshCookie(authService.loginWithLink(request));
     }
 
     @PostMapping("/refresh")

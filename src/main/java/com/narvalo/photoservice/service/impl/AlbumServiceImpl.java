@@ -5,15 +5,18 @@ import com.narvalo.photoservice.dto.album.AlbumMusicDto;
 import com.narvalo.photoservice.dto.album.AlbumPageDto;
 import com.narvalo.photoservice.dto.album.AlbumSiteThemeDto;
 import com.narvalo.photoservice.dto.request.AlbumCreateRequestDto;
+import com.narvalo.photoservice.dto.request.AlbumGuestRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumSharingRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumSongRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumUpdateRequestDto;
 import com.narvalo.photoservice.dto.request.UploadCompleteRequestDto;
 import com.narvalo.photoservice.dto.response.AlbumDto;
+import com.narvalo.photoservice.dto.response.AlbumGuestDto;
 import com.narvalo.photoservice.dto.response.AlbumSharingOptionsDto;
 import com.narvalo.photoservice.dto.response.AlbumSharingOptionsDto.Option;
 import com.narvalo.photoservice.dto.response.AlbumSongUploadDto;
 import com.narvalo.photoservice.dto.response.AlbumSummaryDto;
+import com.narvalo.photoservice.dto.response.SignInLinkDto;
 import com.narvalo.photoservice.dto.response.UploadResponseDto;
 import com.narvalo.photoservice.entity.Album;
 import com.narvalo.photoservice.entity.AlbumSong;
@@ -37,6 +40,7 @@ import com.narvalo.photoservice.repository.MediaRepository;
 import com.narvalo.photoservice.repository.UserRepository;
 import com.narvalo.photoservice.security.CurrentUser;
 import com.narvalo.photoservice.service.AlbumService;
+import com.narvalo.photoservice.service.UserService;
 import com.narvalo.photoservice.storage.ObjectStorage;
 import com.narvalo.photoservice.storage.ObjectStorage.PresignedUrl;
 import com.narvalo.photoservice.usage.UsageMeter;
@@ -92,6 +96,7 @@ public class AlbumServiceImpl implements AlbumService {
     private final MediaDerivativeRepository derivativeRepository;
     private final GroupRepository groupRepository;
     private final UserRepository userRepository;
+    private final UserService userService;
     private final JobService jobService;
     private final ObjectStorage storage;
     private final UsageMeter usageMeter;
@@ -243,6 +248,17 @@ public class AlbumServiceImpl implements AlbumService {
         log.info("Album {} shared with groups {} and users {} by user {}", id, request.groupIds(),
                 request.userIds(), currentUser.id());
         return toDto(album);
+    }
+
+    @Override
+    @Transactional
+    public AlbumGuestDto addGuest(UUID id, AlbumGuestRequestDto request) {
+        Album album = requireEditable(id);
+        SignInLinkDto link = userService.createGuest(request.displayName());
+        album.getUsers().add(userRepository.getReferenceById(link.userId()));
+        albumRepository.flush();
+        log.info("Album {} shared with new user {} by admin {}", id, link.userId(), currentUser.id());
+        return new AlbumGuestDto(toDto(album), link);
     }
 
     @Override

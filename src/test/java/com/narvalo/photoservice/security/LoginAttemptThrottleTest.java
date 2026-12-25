@@ -26,7 +26,7 @@ class LoginAttemptThrottleTest {
 
     @BeforeEach
     void setUp() {
-        SecurityProperties properties = new SecurityProperties("unused", Duration.ofMinutes(15), Duration.ofDays(14),
+        SecurityProperties properties = new SecurityProperties("unused", Duration.ofMinutes(15), Duration.ofDays(14), Duration.ofDays(365),
                 true, List.of(), new SecurityProperties.BootstrapAdmin(null, null),
                 new SecurityProperties.Google(null), new SecurityProperties.RateLimit(20, 3, Duration.ofMinutes(10)));
         throttle = new LoginAttemptThrottle(properties, clock);

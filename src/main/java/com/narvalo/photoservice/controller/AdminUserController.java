@@ -2,6 +2,7 @@ package com.narvalo.photoservice.controller;
 
 import com.narvalo.photoservice.dto.request.CreateUserRequestDto;
 import com.narvalo.photoservice.dto.request.UpdateUserRequestDto;
+import com.narvalo.photoservice.dto.response.SignInLinkDto;
 import com.narvalo.photoservice.dto.response.UserResponseDto;
 import com.narvalo.photoservice.service.UserService;
 import jakarta.validation.Valid;
@@ -48,6 +49,18 @@ public class AdminUserController {
     public ResponseEntity<UserResponseDto> updateUser(@PathVariable Long id,
             @Valid @RequestBody UpdateUserRequestDto request) {
         return ResponseEntity.ok(userService.updateUser(id, request));
+    }
+
+    /** Gives an albums-only user a new personal sign-in link, in place of any earlier one. */
+    @PostMapping("/{id}/link")
+    public ResponseEntity<SignInLinkDto> createLink(@PathVariable Long id) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(userService.createLink(id));
+    }
+
+    @DeleteMapping("/{id}/link")
+    public ResponseEntity<Void> cancelLink(@PathVariable Long id) {
+        userService.cancelLink(id);
+        return ResponseEntity.noContent().build();
     }
 
     @DeleteMapping("/{id}")

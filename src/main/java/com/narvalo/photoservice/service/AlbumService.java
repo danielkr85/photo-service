@@ -1,11 +1,13 @@
 package com.narvalo.photoservice.service;
 
 import com.narvalo.photoservice.dto.request.AlbumCreateRequestDto;
+import com.narvalo.photoservice.dto.request.AlbumGuestRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumSharingRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumSongRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumUpdateRequestDto;
 import com.narvalo.photoservice.dto.request.UploadCompleteRequestDto;
 import com.narvalo.photoservice.dto.response.AlbumDto;
+import com.narvalo.photoservice.dto.response.AlbumGuestDto;
 import com.narvalo.photoservice.dto.response.AlbumSharingOptionsDto;
 import com.narvalo.photoservice.dto.response.AlbumSongUploadDto;
 import com.narvalo.photoservice.dto.response.AlbumSummaryDto;
@@ -40,6 +42,9 @@ public interface AlbumService {
     AlbumSharingOptionsDto sharingOptions();
 
     AlbumDto setSharing(UUID id, AlbumSharingRequestDto request);
+
+    /** Shares the album with someone new, who gets an albums-only account and a personal sign-in link. For admins. */
+    AlbumGuestDto addGuest(UUID id, AlbumGuestRequestDto request);
 
     AlbumSongUploadDto startSong(UUID id, AlbumSongRequestDto request);
 

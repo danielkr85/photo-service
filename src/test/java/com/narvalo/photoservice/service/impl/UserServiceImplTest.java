@@ -1,5 +1,6 @@
 package com.narvalo.photoservice.service.impl;
 
+import com.narvalo.photoservice.config.SecurityProperties;
 import com.narvalo.photoservice.dto.request.ChangePasswordRequestDto;
 import com.narvalo.photoservice.dto.request.CreateUserRequestDto;
 import com.narvalo.photoservice.dto.request.UpdateUserRequestDto;
@@ -21,8 +22,10 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -77,6 +80,10 @@ class UserServiceImplTest {
         userService = new UserServiceImpl(userRepository, refreshTokenRepository, groupRepository, mediaRepository, scanRepository,
                 albumRepository,
                 passwordEncoder, currentUser,
+                new SecurityProperties("unused", Duration.ofMinutes(15), Duration.ofDays(14), Duration.ofDays(365), true,
+                        List.of(), new SecurityProperties.BootstrapAdmin(null, null),
+                        new SecurityProperties.Google(null),
+                        new SecurityProperties.RateLimit(20, 5, Duration.ofMinutes(15))),
                 Clock.fixed(NOW, ZoneOffset.UTC));
         user = User.builder()
                 .id(USER_ID)

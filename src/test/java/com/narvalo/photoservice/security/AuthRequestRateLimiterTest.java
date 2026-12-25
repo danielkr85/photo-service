@@ -22,7 +22,7 @@ class AuthRequestRateLimiterTest {
 
     @BeforeEach
     void setUp() {
-        SecurityProperties properties = new SecurityProperties("unused", Duration.ofMinutes(15), Duration.ofDays(14),
+        SecurityProperties properties = new SecurityProperties("unused", Duration.ofMinutes(15), Duration.ofDays(14), Duration.ofDays(365),
                 true, List.of(), new SecurityProperties.BootstrapAdmin(null, null),
                 new SecurityProperties.Google(null), new SecurityProperties.RateLimit(3, 5, Duration.ofMinutes(15)));
         limiter = new AuthRequestRateLimiter(properties, clock);

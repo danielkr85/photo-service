@@ -2,6 +2,7 @@ package com.narvalo.photoservice.service.impl;
 
 import com.narvalo.photoservice.config.SecurityProperties;
 import com.narvalo.photoservice.dto.request.GoogleLoginRequestDto;
+import com.narvalo.photoservice.dto.request.LinkLoginRequestDto;
 import com.narvalo.photoservice.dto.request.LoginRequestDto;
 import com.narvalo.photoservice.dto.response.AccessTokenResponseDto;
 import com.narvalo.photoservice.entity.RefreshToken;
@@ -16,6 +17,7 @@ import com.narvalo.photoservice.security.JwtTokenService;
 import com.narvalo.photoservice.security.JwtTokenService.IssuedAccessToken;
 import com.narvalo.photoservice.security.LoginAttemptThrottle;
 import com.narvalo.photoservice.security.RefreshTokens;
+import com.narvalo.photoservice.security.SignInLinks;
 import com.narvalo.photoservice.service.AuthService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,7 +27,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -38,6 +42,7 @@ import java.util.UUID;
 public class AuthServiceImpl implements AuthService {
 
     static final String INVALID_CREDENTIALS = "Invalid email or password";
+    static final String INVALID_LINK = "This link doesn't work any more. Ask for a new one.";
     static final String INVALID_REFRESH_TOKEN = "Invalid or expired refresh token";
 
     private final UserRepository userRepository;
@@ -73,7 +78,7 @@ public class AuthServiceImpl implements AuthService {
 
         loginAttemptThrottle.recordSuccess(email);
         log.info("User {} logged in", user.getId());
-        return issueTokens(user, UUID.randomUUID().toString());
+        return issueTokens(user, UUID.randomUUID().toString(), null);
     }
 
     @Override
@@ -89,7 +94,17 @@ public class AuthServiceImpl implements AuthService {
         }
 
         log.info("User {} logged in with Google", user.getId());
-        return issueTokens(user, UUID.randomUUID().toString());
+        return issueTokens(user, UUID.randomUUID().toString(), null);
+    }
+
+    @Override
+    @Transactional
+    public AuthTokens loginWithLink(LinkLoginRequestDto request) {
+        User user = userRepository.findByLinkTokenHash(SignInLinks.hash(request.token().strip()))
+                .filter(u -> u.isEnabled() && u.getLinkExpiresAt().isAfter(clock.instant()))
+                .orElseThrow(() -> new BadCredentialsException(INVALID_LINK));
+        log.info("User {} logged in with their link", user.getId());
+        return issueTokens(user, UUID.randomUUID().toString(), user.getLinkTokenHash());
     }
 
     /** First Google sign-in: attach the Google account to the user an admin created with the same email. */
@@ -129,10 +144,15 @@ public class AuthServiceImpl implements AuthService {
             throw new BadCredentialsException(INVALID_REFRESH_TOKEN);
         }
 
+        String link = current.getLinkTokenHash();
+        if (link != null && !Objects.equals(link, user.getLinkTokenHash())) {
+            throw new BadCredentialsException(INVALID_REFRESH_TOKEN); // the link was cancelled or replaced
+        }
+
         current.setRevokedAt(now);
         refreshTokenRepository.save(current);
         log.debug("Rotated refresh token for user {}", user.getId());
-        return issueTokens(user, current.getFamilyId());
+        return issueTokens(user, current.getFamilyId(), link);
     }
 
     @Override
@@ -147,15 +167,19 @@ public class AuthServiceImpl implements AuthService {
         });
     }
 
-    private AuthTokens issueTokens(User user, String familyId) {
+    /** @param linkTokenHash the link the session was started with, or null: it then lasts as long as the link does */
+    private AuthTokens issueTokens(User user, String familyId, String linkTokenHash) {
         Instant now = clock.instant();
+        Duration ttl = linkTokenHash != null
+                ? Duration.between(now, user.getLinkExpiresAt()) : properties.refreshTokenTtl();
         String rawRefreshToken = RefreshTokens.generate();
         refreshTokenRepository.save(RefreshToken.builder()
                 .user(user)
                 .tokenHash(RefreshTokens.hash(rawRefreshToken))
                 .familyId(familyId)
+                .linkTokenHash(linkTokenHash)
                 .createdAt(now)
-                .expiresAt(now.plus(properties.refreshTokenTtl()))
+                .expiresAt(now.plus(ttl))
                 .build());
 
         IssuedAccessToken accessToken = jwtTokenService.issue(user);
@@ -164,7 +188,7 @@ public class AuthServiceImpl implements AuthService {
                 .expiresAt(accessToken.expiresAt())
                 .user(UserMapper.toResponse(user))
                 .build();
-        return new AuthTokens(body, rawRefreshToken, properties.refreshTokenTtl());
+        return new AuthTokens(body, rawRefreshToken, ttl);
     }
 
     private String dummyPasswordHash() {

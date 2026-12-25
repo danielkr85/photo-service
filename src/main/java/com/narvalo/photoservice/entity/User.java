@@ -9,10 +9,12 @@ import org.springframework.data.annotation.CreatedDate;
 import org.springframework.data.annotation.LastModifiedDate;
 import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 
 /**
- * A person who can sign in. {@code email} is stored lower-cased and is unique.
+ * A person who can sign in. {@code email} is stored lower-cased and is unique; null for people who only use a personal
+ * link.
  * <p>
  * {@code passwordHash} (BCrypt) is null for users who can only sign in with Google; {@code googleSubject} is the
  * stable Google account id, set once the user signs in with Google.
@@ -29,7 +31,7 @@ public class User {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "email", nullable = false, unique = true)
+    @Column(name = "email", unique = true)
     private String email;
 
     @Column(name = "display_name", nullable = false)
@@ -51,6 +53,14 @@ public class User {
 
     @Column(name = "google_subject", unique = true)
     private String googleSubject;
+
+    /** SHA-256 hash of the secret in the user's personal sign-in link; null without one. Only for ALBUM_VIEWER. */
+    @Column(name = "link_token_hash", unique = true)
+    private String linkTokenHash;
+
+    /** Set together with {@code linkTokenHash}; sessions started with the link end then too. */
+    @Column(name = "link_expires_at")
+    private Instant linkExpiresAt;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "role", nullable = false)

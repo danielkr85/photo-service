@@ -12,6 +12,7 @@ import java.util.List;
  * @param jwtSecret            HMAC key for access tokens, at least 32 bytes; from {@code APP_JWT_SECRET}
  * @param accessTokenTtl       lifetime of an access token
  * @param refreshTokenTtl      lifetime of a refresh token (renewed on every rotation)
+ * @param linkTtl              how long a personal sign-in link works, and the sessions started with it
  * @param refreshCookieSecure  whether the refresh cookie carries the {@code Secure} attribute
  * @param corsAllowedOrigins   browser origins allowed to call the API with credentials
  * @param bootstrapAdmin       admin created at startup when no admin exists; ignored if email or password is blank
@@ -23,6 +24,7 @@ public record SecurityProperties(
         String jwtSecret,
         @DefaultValue("15m") Duration accessTokenTtl,
         @DefaultValue("14d") Duration refreshTokenTtl,
+        @DefaultValue("365d") Duration linkTtl,
         @DefaultValue("true") boolean refreshCookieSecure,
         @DefaultValue List<String> corsAllowedOrigins,
         @DefaultValue BootstrapAdmin bootstrapAdmin,

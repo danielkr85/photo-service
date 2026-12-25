@@ -36,6 +36,10 @@ interceptor). New DTOs are records.
 - **Auth** (unchanged from finances): HS256 access JWT (15 min, issuer `photo-service`), rotating refresh token in
   an `HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth` cookie stored as a SHA-256 hash, Google ID-token sign-in
   where the users table is the allowlist, per-IP auth rate limit and per-email login lockout.
+- **Personal links** (`users.link_token_hash`, `link_expires_at`; `SignInLinks`): sign an ALBUM_VIEWER in without a password
+  (`POST /auth/link`), made by admins only, one per user, for `app.security.link-ttl` (365 days). Link-only people have no
+  email (null: check before using it). A session remembers its link's hash (`refresh_tokens.link_token_hash`) and every
+  refresh compares it with the user's, so cancelling, replacing or a bigger role ends those sessions without revoking.
 - **Tag** (`tags`): unique case-insensitively, whitespace-normalized; any user creates, admins rename/delete and
   **grant** it to groups (`tag_grants`, replaced as a whole). A grant is what shares items.
 - **Media** (`media`, UUID id): owner, type, status `UPLOADING | IMPORTING → PROCESSING → READY | FAILED`, unique `sha256`

@@ -4,6 +4,7 @@ import com.narvalo.photoservice.dto.UserThemeDto;
 import com.narvalo.photoservice.dto.request.ChangePasswordRequestDto;
 import com.narvalo.photoservice.dto.request.CreateUserRequestDto;
 import com.narvalo.photoservice.dto.request.UpdateUserRequestDto;
+import com.narvalo.photoservice.dto.response.SignInLinkDto;
 import com.narvalo.photoservice.dto.response.UserResponseDto;
 
 import java.util.List;
@@ -34,13 +35,29 @@ public interface UserService {
 
     /**
      * Updates a user. Disabling a user or resetting their password revokes their refresh tokens.
+     * A role other than ALBUM_VIEWER ends their personal link, as whoever has that would get the new role.
      *
-     * @throws IllegalArgumentException if an admin tries to disable themselves or drop their own ADMIN role
+     * @throws IllegalArgumentException if an admin tries to disable themselves or drop their own ADMIN role, or the user
+     *         has no email and would get a password or another role
      */
     UserResponseDto updateUser(Long id, UpdateUserRequestDto request);
 
     /** @throws IllegalArgumentException if an admin tries to delete themselves */
     void deleteUser(Long id);
+
+    /** Creates an ALBUM_VIEWER without an email, who signs in with the returned link. */
+    SignInLinkDto createGuest(String displayName);
+
+    /**
+     * Gives an ALBUM_VIEWER a new personal sign-in link. An earlier one stops working, and its sessions end once their
+     * access token expires.
+     *
+     * @throws IllegalArgumentException if the user has another role: links can be passed on, so they open only albums
+     */
+    SignInLinkDto createLink(Long id);
+
+    /** Ends the user's link and the sessions started with it (once their access token expires). Fine without a link. */
+    void cancelLink(Long id);
 
     /**
      * Creates an ADMIN with the given credentials if no admin exists yet.

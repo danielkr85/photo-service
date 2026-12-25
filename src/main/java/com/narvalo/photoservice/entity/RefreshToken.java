@@ -36,6 +36,10 @@ public class RefreshToken {
     @Column(name = "family_id", nullable = false, length = 36)
     private String familyId;
 
+    /** The {@link User#getLinkTokenHash() link} this login used; null for other logins. Over once the link changes. */
+    @Column(name = "link_token_hash", length = 64)
+    private String linkTokenHash;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -46,12 +50,13 @@ public class RefreshToken {
     private Instant revokedAt;
 
     @Builder
-    public RefreshToken(Long id, User user, String tokenHash, String familyId, Instant createdAt, Instant expiresAt,
-            Instant revokedAt) {
+    public RefreshToken(Long id, User user, String tokenHash, String familyId, String linkTokenHash, Instant createdAt,
+            Instant expiresAt, Instant revokedAt) {
         this.id = id;
         this.user = user;
         this.tokenHash = tokenHash;
         this.familyId = familyId;
+        this.linkTokenHash = linkTokenHash;
         this.createdAt = createdAt;
         this.expiresAt = expiresAt;
         this.revokedAt = revokedAt;

@@ -16,7 +16,7 @@ import java.util.List;
 
 /**
  * Issues the short-lived access tokens (HS256 JWTs) that authenticate API requests.
- * Claims: {@code sub} = user id, {@code email}, {@code roles}.
+ * Claims: {@code sub} = user id, {@code email} (if the user has one), {@code roles}.
  */
 @Component
 @RequiredArgsConstructor
@@ -32,16 +32,17 @@ public class JwtTokenService {
     public IssuedAccessToken issue(User user) {
         Instant now = clock.instant();
         Instant expiresAt = now.plus(properties.accessTokenTtl());
-        JwtClaimsSet claims = JwtClaimsSet.builder()
+        JwtClaimsSet.Builder claims = JwtClaimsSet.builder()
                 .issuer(ISSUER)
                 .subject(user.getId().toString())
                 .issuedAt(now)
                 .expiresAt(expiresAt)
-                .claim("email", user.getEmail())
-                .claim(ROLES_CLAIM, List.of(user.getRole().name()))
-                .build();
+                .claim(ROLES_CLAIM, List.of(user.getRole().name()));
+        if (user.getEmail() != null) {
+            claims.claim("email", user.getEmail());
+        }
         JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
-        String token = jwtEncoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
+        String token = jwtEncoder.encode(JwtEncoderParameters.from(header, claims.build())).getTokenValue();
         return new IssuedAccessToken(token, expiresAt);
     }
 

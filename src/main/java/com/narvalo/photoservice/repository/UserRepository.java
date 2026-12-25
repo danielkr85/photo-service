@@ -17,6 +17,8 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     Optional<User> findByGoogleSubject(String googleSubject);
 
+    Optional<User> findByLinkTokenHash(String linkTokenHash);
+
     boolean existsByEmail(String email);
 
     boolean existsByRole(UserRole role);

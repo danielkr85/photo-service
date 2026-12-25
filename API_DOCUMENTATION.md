@@ -114,10 +114,11 @@ Validation errors (400) add `fields`:
 |---|---|---|---|---|
 | POST | `/auth/login` | public | `{ email, password }` | 200 `AccessToken` + refresh cookie |
 | POST | `/auth/google` | public | `{ idToken }` | 200 `AccessToken` + refresh cookie |
+| POST | `/auth/link` | public | `{ token }` | 200 `AccessToken` + refresh cookie |
 | POST | `/auth/refresh` | refresh cookie | — | 200 `AccessToken` + new refresh cookie |
 | POST | `/auth/logout` | refresh cookie | — | 204, cookie cleared |
 
-All four must be called with `withCredentials: true`.
+All five must be called with `withCredentials: true`.
 
 **`POST /auth/login`**
 
@@ -129,7 +130,7 @@ Email is case-insensitive. Wrong email, wrong password and disabled account all 
 401 `"Invalid email or password"`.
 
 **Rate limits** (429 in the standard error format, with a `Retry-After` header in seconds; show `message`):
-- Each client IP may make 20 requests per minute to `/auth/**` (all four endpoints together):
+- Each client IP may make 20 requests per minute to `/auth/**` (all five endpoints together):
   `"Too many requests. Please wait a minute and try again."`
 - After 5 failed password logins for one email (counted within 15 minutes, from any IP), password sign-in for
   that email is locked for 15 minutes, even with the correct password:
@@ -137,7 +138,7 @@ Email is case-insensitive. Wrong email, wrong password and disabled account all 
   successful login resets the count, and Google sign-in is not affected.
 - A 429 from `/auth/refresh` does **not** mean the session is over (only 401 does); retry later.
 
-**`AccessToken` response** (login, google, refresh):
+**`AccessToken` response** (login, google, link, refresh):
 
 ```json
 {
@@ -146,7 +147,7 @@ Email is case-insensitive. Wrong email, wrong password and disabled account all 
   "expiresAt": "2026-11-09T19:48:35Z",
   "user": {
     "id": 1, "email": "me@admin.com", "displayName": "Administrator", "role": "ADMIN", "enabled": true,
-    "passwordLogin": true, "googleLinked": false,
+    "passwordLogin": true, "googleLinked": false, "linkExpiresAt": null,
     "createdAt": "2026-11-09T14:32:58.094499", "updatedAt": "2026-11-09T14:32:58.094499"
   }
 }
@@ -157,6 +158,11 @@ admin has already created with that Google account's email (and links the Google
 Errors: 401 invalid token / unverified email / email linked to a different Google account; 403
 `"No account exists for <email>. Ask an administrator to add you."` or `"This account is disabled"`; 400 if
 Google sign-in isn't configured on the server. Setup and an Angular snippet: [`docs/google-sign-in.md`](docs/google-sign-in.md).
+
+**`POST /auth/link`** — signs in an `ALBUM_VIEWER` with the secret of their [personal link](#personal-links), as often and
+on as many devices as they like. The session (and its cookie) lasts as long as the link. 401
+`"This link doesn't work any more. Ask for a new one."` if it is unknown, cancelled, replaced or expired, or the user is
+disabled.
 
 **`POST /auth/refresh`** — 401 `"Invalid or expired refresh token"` when the session is over.
 
@@ -183,7 +189,8 @@ letters, digits, hyphens), `brightness` is `light`, `dark` or `auto` (follow the
 `currentPin` or, if it was forgotten, the account `password` (else 400). Five wrong PINs or passwords in a row on these
 two endpoints → 429 for 15 minutes. `ALBUM_VIEWER` accounts have no PIN (403). `unlock` without a PIN set, or with a wrong one → 400.
 
-**`User`**: `{ id, email, displayName, role, enabled, passwordLogin, googleLinked, pinSet, theme, createdAt, updatedAt }`
+**`User`**: `{ id, email, displayName, role, enabled, passwordLogin, googleLinked, linkExpiresAt, pinSet, theme, createdAt,
+updatedAt }`. `email` is null for people who only use a [personal link](#personal-links); `linkExpiresAt` is null without one.
 
 ---
 
@@ -198,6 +205,9 @@ ADMIN only (others get 403). There is no public sign-up: this is how users are c
 | POST | `/admin/users` | `{ email, displayName, password?, role }` | 201 `User` |
 | PUT | `/admin/users/{id}` | `{ displayName, role, enabled, password? }` | 200 `User` |
 | DELETE | `/admin/users/{id}` | — | 204 |
+| POST | `/admin/users/{id}/link` | — | 201 `{ userId, token, expiresAt }` |
+| DELETE | `/admin/users/{id}/link` | — | 204 (also without a link) |
+| POST | `/admin/albums/{id}/guests` | `{ displayName }` (≤ 100) | 201 `{ album: Album, link: { userId, token, expiresAt } }` |
 
 - **Create**: `email` must be valid and unique (409 otherwise; stored lower-cased). `password` is optional
   (12–72 chars) — leave it out for a user who will only sign in with Google.
@@ -206,6 +216,19 @@ ADMIN only (others get 403). There is no public sign-up: this is how users are c
 - **Delete**: removes the user's group memberships. 409 while the user still owns media, trash included
   (transfer it first, see [Admin media](#admin-media)), while they own [albums](#albums), or while scans import for
   them (delete those first).
+
+### Personal links
+
+A link signs an `ALBUM_VIEWER` in without a password or Google account. `POST /admin/albums/{id}/guests` creates such a
+user, without an email, and shares the album with them; `POST /admin/users/{id}/link` gives any `ALBUM_VIEWER` a link (400
+for other roles). `token` is returned only this once (the server keeps a hash); the client puts it after the `#` of
+`/open/{albumId}#{token}` and sends it to `/auth/link`.
+
+- One link per user, for a year. A new one replaces it. Replacing, cancelling or a role other than `ALBUM_VIEWER` ends the
+  link and the sessions started with it, once their access token expires (15 minutes at most); other sign-ins go on.
+- Whoever has the link can use it. So links open albums only, and only admins make them: whoever makes one could see
+  everything others share with that user.
+- Users without an email can't get a password or another role (400).
 
 
 ---
@@ -522,7 +545,7 @@ user; everything else takes the role `USER` or `ADMIN` (403).
 | DELETE | `/albums/{id}/songs/{songId}` | — | 200 `Album` |
 
 **Who**: an album is visible to its owner, admins, the users it is shared with and the members of the groups it is
-shared with (else 404). Only the owner (unless they have become an `ALBUM_VIEWER`) and admins change, share and delete it (else
+shared with (else 404). Admins can also share it with someone new through a [personal link](#personal-links). Only the owner (unless they have become an `ALBUM_VIEWER`) and admins change, share and delete it (else
 403).
 
 **What they see of the items**: sharing an album opens the **album owner's own** items in it to everyone it is shared

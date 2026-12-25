@@ -41,7 +41,7 @@ import java.time.Clock;
 import java.util.List;
 
 /**
- * Stateless security: every request except login (password or Google)/refresh/logout needs a bearer access token
+ * Stateless security: every request except login (password, Google or personal link)/refresh/logout needs a bearer access token
  * issued by
  * {@link JwtTokenService}; {@code /api/v1/admin/**} also needs the ADMIN role, and users with the ALBUM_VIEWER role
  * only reach albums and their own account.
@@ -77,7 +77,7 @@ public class SecurityConfig {
                 .addFilterBefore(new AuthRateLimitFilter(authRequestRateLimiter, exceptionResolver),
                         BearerTokenAuthenticationFilter.class)
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/login", "/api/v1/auth/google",
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/login", "/api/v1/auth/google", "/api/v1/auth/link",
                                 "/api/v1/auth/refresh", "/api/v1/auth/logout").permitAll()
                         .requestMatchers("/error").permitAll()
                         // Container healthchecks; the reverse proxy only routes /api/*, so this stays internal.

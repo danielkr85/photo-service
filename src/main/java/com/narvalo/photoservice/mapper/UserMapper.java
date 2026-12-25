@@ -22,6 +22,7 @@ public final class UserMapper {
                 .enabled(user.isEnabled())
                 .passwordLogin(user.getPasswordHash() != null)
                 .googleLinked(user.getGoogleSubject() != null)
+                .linkExpiresAt(user.getLinkExpiresAt())
                 .pinSet(user.getPinHash() != null)
                 .theme(user.getThemePalette() == null ? null
                         : new UserThemeDto(user.getThemePalette(), user.getThemeBrightness()))
