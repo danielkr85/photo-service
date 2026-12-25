@@ -202,6 +202,67 @@ class AlbumIntegrationTest {
     }
 
     @Test
+    void otherPeoplesItems_areShownToEveryoneOnceAnAdminSaysSo_inThatAlbumOnly() throws Exception {
+        Media hers = saveReady(carol);
+        Media bobs = saveReady(bob);
+        String id = createAlbum(creator, hers.getId());
+        String second = createAlbum(creator, hers.getId());
+        for (String album : List.of(id, second)) {
+            call(put("/api/v1/albums/" + album), admin, updateBody(1, hers.getId(), bobs.getId()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items[1].ownerName").value("Bob"))
+                    .andExpect(jsonPath("$.items[0].ownerName").value(nullValue()));
+            share(creator, album, List.of(familyId), List.of()).andExpect(status().isOk());
+        }
+
+        // Carol owns the album, but Bob's photo isn't hers to pass on.
+        for (String caller : List.of(creator, user, viewer)) {
+            open(caller, id, true, bobs.getId()).andExpect(status().isForbidden());
+        }
+        open(admin, id, true, bobs.getId(), saveReady(bob).getId()).andExpect(status().isNotFound());
+        call(get("/api/v1/albums/" + id), viewer).andExpect(jsonPath("$.items", hasSize(1)));
+
+        open(admin, id, true, bobs.getId()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[?(@.opened == true)]", hasSize(2)))
+                .andExpect(jsonPath("$.items[1].ownerName").value("Bob"));
+        String body = call(get("/api/v1/albums/" + id), viewer)
+                .andExpect(jsonPath("$.items", hasSize(2)))
+                .andExpect(jsonPath("$.items[1].previewUrl").isString())
+                .andExpect(jsonPath("$.items[1].ownerName").value(nullValue()))
+                .andExpect(jsonPath("$.pages[0].elements", hasSize(2)))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).doesNotContain(bobs.getOriginalKey()).doesNotContain(bobs.getOriginalFilename());
+        call(get("/api/v1/albums/" + second), viewer).andExpect(jsonPath("$.items", hasSize(1)));
+        call(get("/api/v1/media/" + bobs.getId()), creator).andExpect(status().isNotFound());
+
+        // Never for accounts without a PIN once it is sensitive.
+        bobs = mediaRepository.findById(bobs.getId()).orElseThrow();
+        bobs.setSensitive(true);
+        mediaRepository.save(bobs);
+        call(get("/api/v1/albums/" + id), viewer).andExpect(jsonPath("$.items", hasSize(1)));
+        bobs.setSensitive(false);
+        mediaRepository.save(bobs);
+        call(get("/api/v1/albums/" + id), viewer).andExpect(jsonPath("$.items", hasSize(2)));
+
+        open(admin, id, false, bobs.getId()).andExpect(status().isOk());
+        call(get("/api/v1/albums/" + id), viewer).andExpect(jsonPath("$.items", hasSize(1)));
+
+        // Saving keeps it open; taking it off the pages forgets it.
+        open(admin, id, true, bobs.getId()).andExpect(status().isOk());
+        call(put("/api/v1/albums/" + id), creator, updateBody(2, hers.getId(), bobs.getId())).andExpect(status().isOk());
+        call(get("/api/v1/albums/" + id), viewer).andExpect(jsonPath("$.items", hasSize(2)));
+        call(put("/api/v1/albums/" + id), admin, updateBody(3, hers.getId())).andExpect(status().isOk());
+        call(put("/api/v1/albums/" + id), admin, updateBody(4, hers.getId(), bobs.getId())).andExpect(status().isOk());
+        call(get("/api/v1/albums/" + id), viewer).andExpect(jsonPath("$.items", hasSize(1)));
+
+        // Removing the photo for good, or the album, isn't held up by it.
+        open(admin, id, true, bobs.getId()).andExpect(status().isOk());
+        mediaRepository.deleteById(bobs.getId());
+        call(get("/api/v1/albums/" + id), admin).andExpect(jsonPath("$.items", hasSize(1)));
+        call(delete("/api/v1/albums/" + id), creator).andExpect(status().isNoContent());
+    }
+
+    @Test
     void trashedAndPurgedItems_disappearFromTheAlbum() throws Exception {
         Media photo = saveReady(carol);
         Media other = saveReady(carol);
@@ -437,6 +498,12 @@ class AlbumIntegrationTest {
     private ResultActions share(String token, String id, List<Long> groups, List<Long> users) throws Exception {
         return call(put("/api/v1/albums/" + id + "/sharing"), token,
                 "{\"groupIds\":" + groups + ",\"userIds\":" + users + "}");
+    }
+
+    private ResultActions open(String token, String id, boolean opened, UUID... media) throws Exception {
+        String ids = Arrays.stream(media).map(m -> "\"" + m + "\"").collect(Collectors.joining(","));
+        return call(put("/api/v1/admin/albums/" + id + "/opened-items"), token,
+                "{\"mediaIds\":[" + ids + "],\"opened\":" + opened + "}");
     }
 
     private static String createBody(UUID... media) {

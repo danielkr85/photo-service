@@ -58,10 +58,11 @@ interceptor). New DTOs are records.
   `X-Unlock-Token`); `CurrentUser.unlocked()` checks it. Locked items leave the service without URLs, title or file name:
   in `MediaServiceImpl.summarize`, `detail` (423 `LockedException`), the text filter and `SimilarPhotoServiceImpl`.
   **Anything new that presigns or names an item must check it too.**
-- **Albums** (`albums`, `album_items`, `album_group_grants`, `album_user_grants`, `album_songs`; `AlbumServiceImpl`):
+- **Albums** (`albums`, `album_items`, `album_opened_items`, `album_group_grants`, `album_user_grants`, `album_songs`; `AlbumServiceImpl`):
   content is the `pages` jsonb (`dto/album/`), themes and stickers are names only the UI knows. Sharing opens only the
   **album owner's own** items, inside the album; others' items stay with whoever sees them anyway, and their elements are
-  stripped for non-editors. ALBUM_VIEWERs have no PIN, so sensitive items are left out for them altogether. People who only have the album never get an original's URL or file name: videos without a
+  stripped for non-editors, unless an admin opened them in that album (`Album.openedIds`; forgotten when they leave the
+  pages). ALBUM_VIEWERs have no PIN, so sensitive items are left out for them altogether. People who only have the album never get an original's URL or file name: videos without a
   playback copy get one (a `PLAYBACK` job: lossless, without metadata), queued on save and at startup.
   `siteTheme` (`site_palette`, `site_brightness`) is the look the client gives the whole site while the album is open; a
   `MEDIA` element's `crop` says which part of the picture its frame shows, its `trim` which part of a video plays (the

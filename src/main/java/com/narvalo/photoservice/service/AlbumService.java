@@ -2,6 +2,7 @@ package com.narvalo.photoservice.service;
 
 import com.narvalo.photoservice.dto.request.AlbumCreateRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumGuestRequestDto;
+import com.narvalo.photoservice.dto.request.AlbumOpenItemsRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumSharingRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumSongRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumUpdateRequestDto;
@@ -45,6 +46,13 @@ public interface AlbumService {
 
     /** Shares the album with someone new, who gets an albums-only account and a personal sign-in link. For admins. */
     AlbumGuestDto addGuest(UUID id, AlbumGuestRequestDto request);
+
+    /**
+     * Shows items of other owners to everyone the album is shared with, in this album only, or no longer. For admins.
+     *
+     * @throws com.narvalo.photoservice.exception.ResourceNotFoundException if an item isn't in the album as last saved
+     */
+    AlbumDto openItems(UUID id, AlbumOpenItemsRequestDto request);
 
     AlbumSongUploadDto startSong(UUID id, AlbumSongRequestDto request);
 

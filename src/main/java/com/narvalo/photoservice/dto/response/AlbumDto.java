@@ -34,7 +34,8 @@ public record AlbumDto(
 
     /**
      * A photo or video on the pages. {@code opened}: the people the album is shared with see it (it belongs to the
-     * album's owner); otherwise only those who may see the item anyway. {@code locked}: sensitive and not unlocked,
+     * album's owner, or an admin opened it); otherwise only those who may see the item anyway. {@code ownerName}: whose
+     * item it is if not the album owner's, for editors only. {@code locked}: sensitive and not unlocked,
      * all URLs are null. {@code playbackUrl} is also null while the copy for viewers is still being made.
      */
     public record Item(
@@ -44,6 +45,7 @@ public record AlbumDto(
             Integer height,
             Long durationMs,
             boolean opened,
+            String ownerName,
             boolean sensitive,
             boolean locked,
             String thumbUrl,

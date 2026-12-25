@@ -6,6 +6,7 @@ import com.narvalo.photoservice.dto.album.AlbumPageDto;
 import com.narvalo.photoservice.dto.album.AlbumSiteThemeDto;
 import com.narvalo.photoservice.dto.request.AlbumCreateRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumGuestRequestDto;
+import com.narvalo.photoservice.dto.request.AlbumOpenItemsRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumSharingRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumSongRequestDto;
 import com.narvalo.photoservice.dto.request.AlbumUpdateRequestDto;
@@ -201,6 +202,7 @@ public class AlbumServiceImpl implements AlbumService {
         album.setMusicTune(request.music().kind() == MusicKind.TUNE ? request.music().tune() : null);
         album.getMediaIds().retainAll(placed);
         album.getMediaIds().addAll(placed);
+        album.getOpenedIds().retainAll(placed); // placed again later, it has to be opened again
         album.setVersion(album.getVersion() + 1);
         album.setUpdatedAt(now());
         albumRepository.flush();
@@ -259,6 +261,26 @@ public class AlbumServiceImpl implements AlbumService {
         albumRepository.flush();
         log.info("Album {} shared with new user {} by admin {}", id, link.userId(), currentUser.id());
         return new AlbumGuestDto(toDto(album), link);
+    }
+
+    @Override
+    @Transactional
+    public AlbumDto openItems(UUID id, AlbumOpenItemsRequestDto request) {
+        Album album = requireEditable(id);
+        Set<UUID> missing = new TreeSet<>(request.mediaIds());
+        missing.removeAll(album.getMediaIds());
+        if (!missing.isEmpty()) {
+            throw new ResourceNotFoundException("Not in this album: media with ID " + missing.iterator().next());
+        }
+        if (request.opened()) {
+            album.getOpenedIds().addAll(request.mediaIds());
+        } else {
+            album.getOpenedIds().removeAll(request.mediaIds());
+        }
+        albumRepository.flush();
+        log.info("Album {}: items {} {} by admin {}", id, request.mediaIds(),
+                request.opened() ? "opened" : "closed", currentUser.id());
+        return toDto(album);
     }
 
     @Override
@@ -356,8 +378,12 @@ public class AlbumServiceImpl implements AlbumService {
         return currentUser.isAdmin() || (mine(album) && currentUser.isMember());
     }
 
-    /** Whether sharing the album shows this item to people: only its owner's own items can be passed on. */
+    /** Whether sharing the album shows this item to people: its owner's own items, and others only if an admin said so. */
     private static boolean opened(Album album, Media media) {
+        return ownersOwn(album, media) || album.getOpenedIds().contains(media.getId());
+    }
+
+    private static boolean ownersOwn(Album album, Media media) {
         return media.getOwner().getId().equals(album.getOwner().getId());
     }
 
@@ -482,7 +508,9 @@ public class AlbumServiceImpl implements AlbumService {
             }
         }
         return new AlbumDto.Item(m.getId(), m.getType(), m.getWidth(), m.getHeight(), m.getDurationMs(),
-                opened(album, m), m.isSensitive(), locked,
+                opened(album, m),
+                canEdit(album) && !ownersOwn(album, m) ? m.getOwner().getDisplayName() : null,
+                m.isSensitive(), locked,
                 locked ? null : url(files.get(DerivativeKind.THUMB)),
                 locked ? null : url(files.get(DerivativeKind.PREVIEW)),
                 locked ? null : url(files.get(DerivativeKind.CLIP)), playback);

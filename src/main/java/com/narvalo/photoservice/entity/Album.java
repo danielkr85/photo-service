@@ -70,6 +70,12 @@ public class Album {
     @Column(name = "media_id", nullable = false)
     private Set<UUID> mediaIds = new HashSet<>();
 
+    /** Those of {@code mediaIds} that an admin shows to everyone here although they aren't the album owner's own. */
+    @ElementCollection
+    @CollectionTable(name = "album_opened_items", joinColumns = @JoinColumn(name = "album_id"))
+    @Column(name = "media_id", nullable = false)
+    private Set<UUID> openedIds = new HashSet<>();
+
     @ManyToMany
     @JoinTable(name = "album_group_grants",
             joinColumns = @JoinColumn(name = "album_id"),

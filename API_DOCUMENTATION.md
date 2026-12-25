@@ -540,6 +540,7 @@ user; everything else takes the role `USER` or `ADMIN` (403).
 | DELETE | `/albums/{id}` | — | 204 (its items stay in the library; its songs are deleted) |
 | GET | `/albums/sharing-options` | — | 200 `{ groups: [ { id, name } ], users: [ { id, name } ] }` |
 | PUT | `/albums/{id}/sharing` | `{ groupIds, userIds }` (replaced as a whole) | 200 `Album` |
+| PUT | `/admin/albums/{id}/opened-items` | `{ mediaIds, opened }` (1–500), ADMIN only | 200 `Album` (404 for items not in the saved album) |
 | POST | `/albums/{id}/songs` | `{ filename, size }` | 201 `{ songId, partSize, parts: [ { partNumber, url } ], expiresAt }` |
 | POST | `/albums/{id}/songs/{songId}/complete` | `{ parts: [ { partNumber, etag } ] }` | 200 `Album` |
 | DELETE | `/albums/{id}/songs/{songId}` | — | 200 `Album` |
@@ -551,7 +552,8 @@ shared with (else 404). Admins can also share it with someone new through a [per
 **What they see of the items**: sharing an album opens the **album owner's own** items in it to everyone it is shared
 with, inside the album only: they get pictures and a playable copy, never the original file or its name, and the library
 endpoints still answer 404. Items of other owners (`opened: false`) appear only to people who see them in the library
-anyway; for the others the elements are left out of `pages`. The same goes for items in the trash. Editors get all
+anyway; for the others the elements are left out of `pages`. An admin can open such items to everyone the album is shared
+with (`/admin/albums/{id}/opened-items`), in that album only and until closed again or taken off the pages. The same goes for items in the trash. Editors get all
 elements, with no matching entry in `items` for those they can't see. [Sensitive items](#sensitive-items) are
 `locked`, without URLs, until the viewer unlocks them with their own PIN; an `ALBUM_VIEWER` has none, so for them
 sensitive items are left out as if they weren't there.
@@ -560,8 +562,8 @@ sensitive items are left out as if they weren't there.
 sharing, createdAt, updatedAt }`. `sharing` (`{ groups, users }`, as in the options) is null unless `canEdit`.
 - `siteTheme`: `{ palette, brightness }`, the look the whole site takes on while the album is open. `palette` as in
   [`/users/me/theme`](#current-user), `brightness` is `light` or `dark`; null keeps the viewer's own. Both null at first.
-- `items`: `{ id, type, width, height, durationMs, opened, sensitive, locked, thumbUrl, previewUrl, clipUrl,
-  playbackUrl }`. `playbackUrl` is null for photos, and for people who only have the album until a copy without the
+- `items`: `{ id, type, width, height, durationMs, opened, ownerName, sensitive, locked, thumbUrl, previewUrl,
+  clipUrl, playbackUrl }`. `ownerName` is whose item it is, for editors, if not the album owner's; else null. `playbackUrl` is null for photos, and for people who only have the album until a copy without the
   original's metadata (location, camera) has been made.
 - `songs`: `{ id, filename, sizeBytes, url }` in the order added. MP3 or M4A, at most 50 MB each and 20 per album. The
   file is PUT in parts to the presigned URLs like an [upload](#uploads). 400 if the stored size isn't the announced one.
