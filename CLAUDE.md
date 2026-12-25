@@ -94,12 +94,16 @@ interceptor). New DTOs are records.
 - **Scans** (`scans`, `scan_items`): admin-only. LOCAL (below `app.processing.import-root`, checked by
   `ImportPaths`) and S3 scans walk on a virtual thread per scan (`ScanWalker`, started after commit; `await(id)`
   in tests); BROWSER scans receive hashed items in batches (scan row locked per batch). Items are classified NEW /
-  IN_LIBRARY / DUPLICATE_IN_SCAN / UNSUPPORTED / ERROR by SHA-256. Each item carries the date an imported file gets
+  IN_LIBRARY / DUPLICATE_IN_SCAN / TRASHED / UNSUPPORTED / ERROR by SHA-256. Each item carries the date an imported file gets
   without its own (`ScanDateSource`; S3: `modification_time` tag → `year=/month=/day=` folder → stored time, see
   `CaptureDates`). Import: LOCAL/S3 create `IMPORTING` media + an
   IMPORT job (the processor copies the file in, re-checks the hash, then processes); BROWSER items are uploaded by
   the admin for the target owner (`UploadService.startUploadFor`). Sources are never written to, and an S3 import
   leaves their tags behind (copying tags needs `s3:PutObjectTagging`, which the service user doesn't have).
+  Google Takeout: its JSON files (`TakeoutSidecar`) are read before the photos into `scan_sidecars` (rows live only
+  while the scan runs) and matched by `TakeoutNames`, the one place that knows Google's naming quirks. The item, then
+  the media, gets the date (`TAKEOUT`), location and description; `JobService.apply` lets the file's own go first,
+  except a date more than a day off.
   Walks hash every file through `ScanWalker.Tracked`: the file being read is on the scan (`reading`, kept in
   memory), logged every 30 s, and checked for cancelling every 5 s; S3 objects over 16 MiB are read as parallel
   ranges in order (`RangedObjectStream`).

@@ -3,10 +3,12 @@ package com.narvalo.photoservice.service;
 import com.narvalo.photoservice.dto.request.ScanImportRequestDto;
 import com.narvalo.photoservice.dto.request.ScanItemsRequestDto;
 import com.narvalo.photoservice.dto.request.ScanRequestDto;
+import com.narvalo.photoservice.dto.request.ScanSidecarsRequestDto;
 import com.narvalo.photoservice.dto.response.ImportFolderDto;
 import com.narvalo.photoservice.dto.response.ScanImportResponseDto;
 import com.narvalo.photoservice.dto.response.ScanItemPageDto;
 import com.narvalo.photoservice.dto.response.ScanResponseDto;
+import com.narvalo.photoservice.dto.response.ScanSidecarsResponseDto;
 import com.narvalo.photoservice.dto.response.UploadResponseDto;
 import com.narvalo.photoservice.entity.ScanClassification;
 
@@ -28,6 +30,12 @@ public interface ScanService {
      * import root, a missing bucket, or the library's own folders; 404 for an unknown owner.
      */
     ScanResponseDto startScan(ScanRequestDto request);
+
+    /**
+     * BROWSER scans: takes the JSON files that belong to photos of a Google Takeout, for the photos sent after them.
+     * 400 unless the scan is a running BROWSER scan without items.
+     */
+    ScanSidecarsResponseDto addSidecars(Long id, ScanSidecarsRequestDto request);
 
     /** BROWSER scans: classifies a batch of files the browser found. 400 unless the scan is a running BROWSER scan. */
     ScanResponseDto addItems(Long id, ScanItemsRequestDto request);

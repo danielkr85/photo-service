@@ -13,6 +13,7 @@ import com.narvalo.photoservice.entity.ScanStatus;
 import com.narvalo.photoservice.repository.MediaRepository;
 import com.narvalo.photoservice.repository.ScanItemRepository;
 import com.narvalo.photoservice.repository.ScanRepository;
+import com.narvalo.photoservice.repository.ScanSidecarRepository;
 import com.narvalo.photoservice.service.MediaFormats;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -22,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -37,6 +39,7 @@ public class ScanRecorder {
     private final ScanRepository scanRepository;
     private final ScanItemRepository itemRepository;
     private final MediaRepository mediaRepository;
+    private final ScanSidecarRepository sidecarRepository;
     private final Clock clock;
 
     /**
@@ -57,20 +60,57 @@ public class ScanRecorder {
         return MediaFormats.detect(null, path).isPresent();
     }
 
+    /** A Takeout JSON file as found. */
+    public record FoundSidecar(String path, TakeoutSidecar sidecar) { }
+
+    /** Keeps Takeout JSON files for the photos recorded after them; false once the scan was cancelled. */
+    @Transactional
+    public boolean addSidecars(long scanId, List<FoundSidecar> found) {
+        if (!progress(scanId, 0)) {
+            return false;
+        }
+        sidecarRepository.add(scanId, found.stream().map(f -> new ScanSidecarRepository.Named(
+                TakeoutNames.folder(f.path()), TakeoutNames.jsonName(f.path()), f.sidecar())).toList());
+        return true;
+    }
+
+    private Optional<TakeoutSidecar> sidecarOf(long scanId, String path) {
+        if (!sidecarRepository.any(scanId)) {
+            return Optional.empty();
+        }
+        String folder = TakeoutNames.folder(path);
+        return TakeoutNames.candidates(MediaKeys.fileName(path)).stream()
+                .map(names -> sidecarRepository.find(scanId, folder, names))
+                .flatMap(Optional::stream)
+                .findFirst();
+    }
+
     /**
      * Classifies one file: ERROR if unreadable, UNSUPPORTED if not a photo/video, IN_LIBRARY if the library has the
-     * same content, DUPLICATE_IN_SCAN if an earlier file of this scan has it, else NEW.
+     * same content, DUPLICATE_IN_SCAN if an earlier file of this scan has it, TRASHED if it was in Google's trash
+     * (Takeout), else NEW. With a Takeout JSON file, that also dates and describes it.
      */
     @Transactional
     public ScanItem record(long scanId, Candidate c) {
-        Instant takenAt = MediaKeys.plausibleFileDate(c.takenAt(), now());
+        TakeoutSidecar sidecar = supported(c.path()) ? sidecarOf(scanId, c.path()).orElse(null) : null;
+        Instant googleDate = sidecar != null ? MediaKeys.plausibleFileDate(sidecar.takenAt(), now()) : null;
+        Instant takenAt = googleDate != null ? googleDate : MediaKeys.plausibleFileDate(c.takenAt(), now());
+        ScanDateSource source = googleDate != null ? ScanDateSource.TAKEOUT : c.takenAtSource();
+        if (source == ScanDateSource.FILE_MTIME) {
+            Instant year = TakeoutNames.year(c.path(), takenAt)
+                    .map(date -> MediaKeys.plausibleFileDate(date, now())).orElse(null);
+            if (year != null) {
+                takenAt = year;
+                source = ScanDateSource.FOLDER;
+            }
+        }
         ScanItem.ScanItemBuilder item = ScanItem.builder()
                 .scanId(scanId)
                 .path(c.path())
                 .sizeBytes(c.size())
                 .lastModified(c.lastModified() != null ? c.lastModified().truncatedTo(ChronoUnit.MICROS) : null)
                 .takenAt(takenAt)
-                .takenAtSource(takenAt != null ? c.takenAtSource() : null)
+                .takenAtSource(takenAt != null ? source : null)
                 .sha256(c.sha256())
                 .createdAt(now());
         if (c.error() != null) {
@@ -89,11 +129,20 @@ public class ScanRecorder {
                 item.classification(ScanClassification.IN_LIBRARY).matchedMediaId(inLibrary.get().getId());
             } else if (first.isPresent()) {
                 item.classification(ScanClassification.DUPLICATE_IN_SCAN).matchedItemId(first.get().getId());
+            } else if (sidecar != null && sidecar.trashed()) {
+                item.classification(ScanClassification.TRASHED);
             } else {
                 item.classification(ScanClassification.NEW);
             }
         }
-        return itemRepository.save(item.build());
+        ScanItem saved = item.build();
+        if (sidecar != null) {
+            saved.setLatitude(sidecar.latitude());
+            saved.setLongitude(sidecar.longitude());
+            saved.setDescription(sidecar.description());
+            saved.setSensitive(sidecar.locked());
+        }
+        return itemRepository.save(saved);
     }
 
     /** The hash an earlier scan of the same place recorded for an unchanged file, if any. */
@@ -124,6 +173,7 @@ public class ScanRecorder {
 
     @Transactional
     public void complete(long scanId, int processed) {
+        sidecarRepository.deleteAll(scanId);
         scanRepository.findById(scanId).filter(s -> s.getStatus() == ScanStatus.RUNNING).ifPresent(scan -> {
             scan.setFilesProcessed(processed);
             scan.setFilesFound(Math.max(scan.getFilesFound(), processed));
@@ -135,6 +185,7 @@ public class ScanRecorder {
 
     @Transactional
     public void fail(long scanId, int processed, String error) {
+        sidecarRepository.deleteAll(scanId);
         scanRepository.findById(scanId).filter(s -> s.getStatus() == ScanStatus.RUNNING).ifPresent(scan -> {
             scan.setFilesProcessed(processed);
             scan.setStatus(ScanStatus.FAILED);

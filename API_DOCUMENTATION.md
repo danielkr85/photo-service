@@ -104,7 +104,7 @@ Validation errors (400) add `fields`:
 | `UserRole` | `ALBUM_VIEWER` (only `/albums` they were given, `/users/me`, `/users/me/password` and `/users/me/theme`; 403 everywhere else, the PIN included), `USER` (the library, and making and sharing albums), `ADMIN` (everything) |
 | `MediaType` | `PHOTO`, `VIDEO` |
 | `MediaStatus` | `UPLOADING` (bytes not all sent), `IMPORTING` (a scan import is copying the file in), `PROCESSING` (thumbnails being made), `READY`, `FAILED` (original kept, no thumbnails; see `processingError`) |
-| `TakenAtSource` | `EXIF` (the file's own capture time), `FILE_MTIME` (the file's last-modified time), `FOLDER` (noon of the day in an imported file's `year=/month=/day=` folders), `UPLOAD` (upload time), `MANUAL` (set by the owner) |
+| `TakenAtSource` | `EXIF` (the file's own capture time), `FILE_MTIME` (the file's last-modified time), `FOLDER` (noon of the day in an imported file's `year=/month=/day=` folders), `TAKEOUT` (what Google Photos had, from a Takeout import), `UPLOAD` (upload time), `MANUAL` (set by the owner) |
 
 ---
 
@@ -679,6 +679,7 @@ All endpoints are ADMIN only.
 | POST | `/admin/scans` | `{ source, root?, bucket?, prefix?, targetOwnerId }` | 201 `Scan` |
 | GET | `/admin/scans/folders?path=` | — | 200 `{ path, parent, folders[] }` (sub-folders of the import root; `path` relative, `""` = root) |
 | GET | `/admin/scans/{id}` | — | 200 `Scan` |
+| POST | `/admin/scans/{id}/sidecars` | `{ files: [ { path, content } ] }` (1–500, `content` ≤ 100,000 characters) | 200 `{ accepted: [path] }` (BROWSER, running, before any items) |
 | POST | `/admin/scans/{id}/items` | `{ items: [ { path, size, lastModified?, sha256?, error? } ] }` (1–1000) | 200 `Scan` (BROWSER, running) |
 | POST | `/admin/scans/{id}/finish` | — | 200 `Scan` (BROWSER: everything sent) |
 | POST | `/admin/scans/{id}/cancel` | — | 200 `Scan` (stops a running scan; found items stay) |
@@ -698,9 +699,20 @@ All endpoints are ADMIN only.
   (`"The server restarted during the scan; start it again"`).
 - **Classification** (first match): `ERROR` (couldn't be read; see `error`), `UNSUPPORTED` (not an accepted photo or
   video extension), `IN_LIBRARY` (same SHA-256 as a library item: `matchedMediaId`), `DUPLICATE_IN_SCAN` (same as
-  an earlier file of this scan: `matchedItemId`, `matchedPath`), else `NEW`.
+  an earlier file of this scan: `matchedItemId`, `matchedPath`), `TRASHED` (a Google Takeout says it was in the
+  trash; not imported), else `NEW`.
 - **Browser items**: send `sha256` for photos and videos; omit it for other files (they become UNSUPPORTED) and
   send `error` for files that couldn't be read. Posting to a finished scan → 400 `"This scan has already finished"`.
+- **Google Takeout** (LOCAL, BROWSER): the JSON file beside each photo says when and where it was taken. They are read
+  first, matched by name (cut-off names, `(1)` copies, `-edited` versions and motion photo videos included, also when
+  the export's parts were unpacked into separate folders) and aren't listed as items; other JSON files are
+  UNSUPPORTED. A matched item gets `takenAtSource` `TAKEOUT` and, if Google had them, `latitude`, `longitude`,
+  `description`; `sensitive` is true for items of the Locked Folder. Importing sets these on the library item. The
+  file's own location goes first, and its own date too unless it is more than a day off (corrected in Google Photos).
+  Without a JSON file, a file last modified in another year than its folder ("Photos from 2015") is dated 1 January of
+  that year (`FOLDER`).
+  Browser scans send every `.json` file to `…/sidecars` before the items, and leave the `accepted` ones out of them;
+  400 `"Send the JSON files before the photos"` afterwards.
 - **Import** (LOCAL, S3; 400 for BROWSER, 400 while running): only NEW items not queued or imported yet count;
   `skipped` = the rest, including items that entered the library meanwhile (they become IN_LIBRARY). Each queued
   item becomes a media item in status `IMPORTING` owned by the target owner, then `PROCESSING` and `READY` like an
@@ -721,7 +733,7 @@ All endpoints are ADMIN only.
 - **Delete**: 400 `"Cancel the scan before deleting it"` while running, 400 `"Wait until this scan's imports have
   finished"` while imports are queued. Deleting a scan never touches the library or the source.
 - **CSV**: columns `path,size_bytes,last_modified,sha256,classification,matched_media_id,matched_path,import_status,
-  imported_media_id,error,matched_in_trash,taken_at,taken_at_source`; cells starting with `= + - @` are prefixed with `'` so spreadsheets don't run them.
+  imported_media_id,error,matched_in_trash,taken_at,taken_at_source,latitude,longitude,description`; cells starting with `= + - @` are prefixed with `'` so spreadsheets don't run them.
 
 **`Scan`**:
 
@@ -730,7 +742,7 @@ All endpoints are ADMIN only.
   "id": 7, "source": "LOCAL", "root": "/import/old-laptop", "bucket": null, "prefix": null,
   "status": "COMPLETED", "targetOwner": { "id": 2, "displayName": "Alice" },
   "filesFound": 1532, "filesProcessed": 1532, "reading": null,
-  "classifications": { "NEW": 410, "IN_LIBRARY": 980, "DUPLICATE_IN_SCAN": 97, "UNSUPPORTED": 44, "ERROR": 1 },
+  "classifications": { "NEW": 410, "IN_LIBRARY": 980, "DUPLICATE_IN_SCAN": 97, "TRASHED": 0, "UNSUPPORTED": 44, "ERROR": 1 },
   "newBytes": 2147483648,
   "imports": { "queued": 0, "uploading": 0, "imported": 410, "withoutPreview": 0, "failed": 0 },
   "error": null, "startedAt": "2026-12-19T14:00:00Z", "finishedAt": "2026-12-19T14:20:31Z"
@@ -752,6 +764,7 @@ still processing or failed processing (see [Admin jobs](#admin-jobs)); `failed` 
   "items": [ {
     "id": 91, "path": "2019/sunset copy.jpg", "sizeBytes": 2483112, "lastModified": "2019-08-01T19:30:00Z",
     "takenAt": "2019-08-01T19:30:00Z", "takenAtSource": "FILE_MTIME",
+    "latitude": null, "longitude": null, "description": null, "sensitive": false,
     "sha256": "9f86…", "classification": "DUPLICATE_IN_SCAN", "matchedMediaId": null, "matchedInTrash": false,
     "matchedItemId": 88, "matchedPath": "2019/sunset.jpg",
     "importStatus": "NONE", "importedMediaId": null, "error": null

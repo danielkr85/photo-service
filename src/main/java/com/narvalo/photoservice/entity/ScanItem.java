@@ -41,6 +41,20 @@ public class ScanItem {
     @Column(name = "taken_at_source")
     private ScanDateSource takenAtSource;
 
+    /** From a Google Takeout; an imported file gets these where it has none of its own. */
+    @Column(name = "latitude")
+    private Double latitude;
+
+    @Column(name = "longitude")
+    private Double longitude;
+
+    @Column(name = "description")
+    private String description;
+
+    /** It was in Google's Locked Folder: imported as a sensitive item. */
+    @Column(name = "sensitive", nullable = false)
+    private boolean sensitive;
+
     @Column(name = "sha256")
     private String sha256;
 

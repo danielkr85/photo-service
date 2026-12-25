@@ -26,8 +26,12 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
@@ -36,7 +40,7 @@ import java.util.function.Consumer;
  * classifies each one. Sources are only read. A file whose path, size and modification time match an earlier scan
  * of the same place reuses that scan's hash instead of being read again. S3 files are dated, for when they have no
  * date of their own, by a saved modification time tag, else a {@code year=/month=/day=} folder, else the time
- * they were stored.
+ * they were stored. In LOCAL folders, the JSON files of a Google Takeout are read first (see {@link TakeoutNames}).
  */
 @Slf4j
 @Component
@@ -45,6 +49,8 @@ public class ScanWalker {
 
     /** Progress is saved and cancellation checked every this many files, or every {@link #SAVE_EVERY}. */
     private static final int PROGRESS_EVERY = 25;
+    /** Takeout JSON files are saved this many at a time. */
+    private static final int SIDECAR_BATCH = 500;
     private static final long SAVE_EVERY = java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
     /** While a file is being read, a log line this often; a read that took longer is logged when it ends. */
     private static final long LOG_EVERY = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
@@ -119,11 +125,32 @@ public class ScanWalker {
     private void walkLocal(Target target, Progress progress) throws IOException {
         Path root = target.folder();
         int[] count = {0};
-        visit(root, file -> count[0]++);
+        Set<String> sidecars = new HashSet<>();
+        List<ScanRecorder.FoundSidecar> batch = new ArrayList<>();
+        visit(root, file -> {
+            Optional<TakeoutSidecar> sidecar = sidecar(file);
+            if (sidecar.isEmpty()) {
+                count[0]++;
+                return;
+            }
+            String path = relative(root, file);
+            sidecars.add(path);
+            batch.add(new ScanRecorder.FoundSidecar(path, sidecar.get()));
+            if (batch.size() == SIDECAR_BATCH) {
+                save(target.scanId(), batch);
+            }
+        });
+        save(target.scanId(), batch);
+        if (!sidecars.isEmpty()) {
+            log.info("Scan {}: {} Google Takeout files describe the photos", target.scanId(), sidecars.size());
+        }
         recorder.found(target.scanId(), count[0]);
         String location = root.toString();
         visit(root, file -> {
-            String path = root.relativize(file).toString().replace('\\', '/');
+            String path = relative(root, file);
+            if (sidecars.contains(path)) {
+                return;
+            }
             long size = 0;
             Instant modified = null;
             String sha256 = null;
@@ -148,6 +175,29 @@ public class ScanWalker {
             recorder.record(target.scanId(), new ScanRecorder.Candidate(path, size, modified, sha256, error));
             progress.step();
         });
+    }
+
+    private void save(long scanId, List<ScanRecorder.FoundSidecar> batch) {
+        if (!batch.isEmpty() && !recorder.addSidecars(scanId, List.copyOf(batch))) {
+            throw new Cancelled();
+        }
+        batch.clear();
+    }
+
+    private static Optional<TakeoutSidecar> sidecar(Path file) {
+        if (!TakeoutSidecar.named(file.toString())) {
+            return Optional.empty();
+        }
+        try {
+            return Files.size(file) > TakeoutSidecar.MAX_LENGTH ? Optional.empty()
+                    : TakeoutSidecar.parse(Files.readString(file));
+        } catch (IOException e) {
+            return Optional.empty(); // listed like any other file, which says what is wrong with it
+        }
+    }
+
+    private static String relative(Path root, Path file) {
+        return root.relativize(file).toString().replace('\\', '/');
     }
 
     private void walkS3(Target target, Progress progress) {

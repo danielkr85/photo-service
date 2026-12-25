@@ -388,8 +388,18 @@ public class JobService {
                 .build());
     }
 
+    /**
+     * Google Photos has another day than the file: someone corrected it there (a scanned print, a camera with the
+     * wrong date). Less than a day apart is only a time zone the file doesn't mention.
+     */
+    private static boolean corrected(Media media, Instant fromFile) {
+        return media.getTakenAtSource() == TakenAtSource.TAKEOUT
+                && Duration.between(media.getTakenAt(), fromFile).abs().compareTo(Duration.ofDays(1)) > 0;
+    }
+
     private void apply(Media media, MediaFacts f) {
-        if (f.takenAt() != null && media.getTakenAtSource() != TakenAtSource.MANUAL) {
+        if (f.takenAt() != null && media.getTakenAtSource() != TakenAtSource.MANUAL
+                && !corrected(media, f.takenAt())) {
             media.setTakenAt(f.takenAt().truncatedTo(ChronoUnit.MICROS));
             media.setTakenAtSource(TakenAtSource.EXIF);
         }
@@ -403,8 +413,10 @@ public class JobService {
         media.setFNumber(f.fNumber());
         media.setExposureTime(f.exposureTime());
         media.setFocalLength(f.focalLength());
-        media.setLatitude(f.latitude());
-        media.setLongitude(f.longitude());
+        if (f.latitude() != null && f.longitude() != null) { // else keep what an import knew
+            media.setLatitude(f.latitude());
+            media.setLongitude(f.longitude());
+        }
         media.setVideoCodec(f.videoCodec());
         media.setAudioCodec(f.audioCodec());
         media.setDhash(f.dhash());

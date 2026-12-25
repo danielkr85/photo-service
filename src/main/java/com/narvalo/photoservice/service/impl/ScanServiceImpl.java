@@ -3,18 +3,21 @@ package com.narvalo.photoservice.service.impl;
 import com.narvalo.photoservice.dto.request.ScanImportRequestDto;
 import com.narvalo.photoservice.dto.request.ScanItemsRequestDto;
 import com.narvalo.photoservice.dto.request.ScanRequestDto;
+import com.narvalo.photoservice.dto.request.ScanSidecarsRequestDto;
 import com.narvalo.photoservice.dto.request.UploadRequestDto;
 import com.narvalo.photoservice.dto.response.ImportFolderDto;
 import com.narvalo.photoservice.dto.response.ScanImportResponseDto;
 import com.narvalo.photoservice.dto.response.ScanItemDto;
 import com.narvalo.photoservice.dto.response.ScanItemPageDto;
 import com.narvalo.photoservice.dto.response.ScanResponseDto;
+import com.narvalo.photoservice.dto.response.ScanSidecarsResponseDto;
 import com.narvalo.photoservice.dto.response.UploadResponseDto;
 import com.narvalo.photoservice.entity.ImportStatus;
 import com.narvalo.photoservice.entity.Media;
 import com.narvalo.photoservice.entity.MediaStatus;
 import com.narvalo.photoservice.entity.Scan;
 import com.narvalo.photoservice.entity.ScanClassification;
+import com.narvalo.photoservice.entity.ScanDateSource;
 import com.narvalo.photoservice.entity.ScanItem;
 import com.narvalo.photoservice.entity.ScanSource;
 import com.narvalo.photoservice.entity.ScanStatus;
@@ -28,9 +31,11 @@ import com.narvalo.photoservice.processing.ProcessingProperties;
 import com.narvalo.photoservice.repository.MediaRepository;
 import com.narvalo.photoservice.repository.ScanItemRepository;
 import com.narvalo.photoservice.repository.ScanRepository;
+import com.narvalo.photoservice.repository.ScanSidecarRepository;
 import com.narvalo.photoservice.repository.UserRepository;
 import com.narvalo.photoservice.scanning.ScanRecorder;
 import com.narvalo.photoservice.scanning.ScanWalker;
+import com.narvalo.photoservice.scanning.TakeoutSidecar;
 import com.narvalo.photoservice.security.CurrentUser;
 import com.narvalo.photoservice.service.MediaFormats;
 import com.narvalo.photoservice.service.MediaKeys;
@@ -77,6 +82,7 @@ public class ScanServiceImpl implements ScanService {
 
     private final ScanRepository scanRepository;
     private final ScanItemRepository itemRepository;
+    private final ScanSidecarRepository sidecarRepository;
     private final MediaRepository mediaRepository;
     private final UserRepository userRepository;
     private final ScanRecorder recorder;
@@ -155,6 +161,25 @@ public class ScanServiceImpl implements ScanService {
 
     @Override
     @Transactional
+    public ScanSidecarsResponseDto addSidecars(Long id, ScanSidecarsRequestDto request) {
+        Scan scan = scanRepository.lockById(id).orElseThrow(() -> notFound(id));
+        requireRunningBrowserScan(scan);
+        if (scan.getFilesFound() > 0) {
+            throw new IllegalStateException("Send the JSON files before the photos");
+        }
+        List<ScanRecorder.FoundSidecar> found = request.files().stream()
+                .filter(f -> TakeoutSidecar.named(f.path()))
+                .flatMap(f -> TakeoutSidecar.parse(f.content())
+                        .map(s -> new ScanRecorder.FoundSidecar(f.path(), s)).stream())
+                .toList();
+        if (!found.isEmpty()) {
+            recorder.addSidecars(id, found);
+        }
+        return new ScanSidecarsResponseDto(found.stream().map(ScanRecorder.FoundSidecar::path).toList());
+    }
+
+    @Override
+    @Transactional
     public ScanResponseDto addItems(Long id, ScanItemsRequestDto request) {
         Scan scan = scanRepository.lockById(id).orElseThrow(() -> notFound(id));
         requireRunningBrowserScan(scan);
@@ -174,6 +199,7 @@ public class ScanServiceImpl implements ScanService {
     public ScanResponseDto finishScan(Long id) {
         Scan scan = scanRepository.lockById(id).orElseThrow(() -> notFound(id));
         requireRunningBrowserScan(scan);
+        sidecarRepository.deleteAll(id);
         scan.setStatus(ScanStatus.COMPLETED);
         scan.setFinishedAt(now());
         return toDto(scan);
@@ -186,6 +212,7 @@ public class ScanServiceImpl implements ScanService {
         if (scan.getStatus() != ScanStatus.RUNNING) {
             throw new IllegalStateException("This scan is not running");
         }
+        sidecarRepository.deleteAll(id);
         scan.setStatus(ScanStatus.CANCELLED);
         scan.setFinishedAt(now());
         log.info("Scan {} cancelled by admin {}", id, currentUser.id());
@@ -221,7 +248,8 @@ public class ScanServiceImpl implements ScanService {
     public void writeCsv(Long id, ScanClassification classification, Writer writer) throws IOException {
         requireScan(id);
         writer.write("path,size_bytes,last_modified,sha256,classification,matched_media_id,matched_path,"
-                + "import_status,imported_media_id,error,matched_in_trash,taken_at,taken_at_source\r\n");
+                + "import_status,imported_media_id,error,matched_in_trash,taken_at,taken_at_source,"
+                + "latitude,longitude,description\r\n");
         for (int page = 0; ; page++) {
             Page<ScanItem> items = load(id, classification, PageRequest.of(page, CSV_PAGE, PATH_ORDER));
             for (ScanItemDto i : toDtos(id, items.getContent())) {
@@ -232,7 +260,9 @@ public class ScanServiceImpl implements ScanService {
                         csv(i.importedMediaId() != null ? i.importedMediaId().toString() : null), csv(i.error()),
                         String.valueOf(i.matchedInTrash()),
                         csv(i.takenAt() != null ? i.takenAt().toString() : null),
-                        i.takenAtSource() != null ? i.takenAtSource().name() : ""));
+                        i.takenAtSource() != null ? i.takenAtSource().name() : "",
+                        i.latitude() != null ? i.latitude().toString() : "",
+                        i.longitude() != null ? i.longitude().toString() : "", csv(i.description())));
                 writer.write("\r\n");
             }
             if (!items.hasNext()) {
@@ -286,7 +316,7 @@ public class ScanServiceImpl implements ScanService {
             }
             UUID mediaId = UUID.randomUUID();
             Instant fileDate = MediaKeys.plausibleFileDate(item.getTakenAt(), now);
-            mediaRepository.save(Media.builder()
+            Media media = Media.builder()
                     .id(mediaId)
                     .owner(scan.getTargetOwner())
                     .type(format.type())
@@ -300,7 +330,9 @@ public class ScanServiceImpl implements ScanService {
                     .takenAtSource(fileDate != null ? item.getTakenAtSource().takenAtSource() : TakenAtSource.UPLOAD)
                     .createdAt(now)
                     .updatedAt(now)
-                    .build());
+                    .build();
+            describe(media, item);
+            mediaRepository.save(media);
             mediaRepository.flush(); // the job row references it
             jobService.enqueueImport(mediaId, item.getId());
             item.setImportStatus(ImportStatus.QUEUED);
@@ -335,10 +367,23 @@ public class ScanServiceImpl implements ScanService {
         UploadResponseDto upload = uploadService.startUploadFor(new UploadRequestDto(
                 MediaKeys.fileName(item.getPath()), item.getSizeBytes(), null, item.getSha256(),
                 item.getLastModified()), scan.getTargetOwner().getId());
+        mediaRepository.findById(upload.mediaId()).ifPresent(media -> describe(media, item));
         item.setImportStatus(ImportStatus.QUEUED);
         item.setImportedMediaId(upload.mediaId());
         item.setError(null);
         return upload;
+    }
+
+    /** What Google Photos knew about it. Processing puts the file's own location, and mostly its date, over this. */
+    private static void describe(Media media, ScanItem item) {
+        if (item.getTakenAtSource() == ScanDateSource.TAKEOUT && item.getTakenAt() != null) {
+            media.setTakenAt(item.getTakenAt());
+            media.setTakenAtSource(TakenAtSource.TAKEOUT);
+        }
+        media.setLatitude(item.getLatitude());
+        media.setLongitude(item.getLongitude());
+        media.setDescription(item.getDescription());
+        media.setSensitive(item.isSensitive());
     }
 
     @Override

@@ -27,7 +27,8 @@ public final class ScanMapper {
 
     public static ScanItemDto toDto(ScanItem i, String matchedPath, boolean matchedInTrash) {
         return new ScanItemDto(i.getId(), i.getPath(), i.getSizeBytes(), i.getLastModified(), i.getTakenAt(),
-                i.getTakenAtSource(), i.getSha256(),
+                i.getTakenAtSource(), i.getLatitude(), i.getLongitude(), i.getDescription(), i.isSensitive(),
+                i.getSha256(),
                 i.getClassification(), i.getMatchedMediaId(), matchedInTrash, i.getMatchedItemId(), matchedPath,
                 i.getImportStatus(), i.getImportedMediaId(), i.getError());
     }

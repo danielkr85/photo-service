@@ -3,10 +3,12 @@ package com.narvalo.photoservice.controller;
 import com.narvalo.photoservice.dto.request.ScanImportRequestDto;
 import com.narvalo.photoservice.dto.request.ScanItemsRequestDto;
 import com.narvalo.photoservice.dto.request.ScanRequestDto;
+import com.narvalo.photoservice.dto.request.ScanSidecarsRequestDto;
 import com.narvalo.photoservice.dto.response.ImportFolderDto;
 import com.narvalo.photoservice.dto.response.ScanImportResponseDto;
 import com.narvalo.photoservice.dto.response.ScanItemPageDto;
 import com.narvalo.photoservice.dto.response.ScanResponseDto;
+import com.narvalo.photoservice.dto.response.ScanSidecarsResponseDto;
 import com.narvalo.photoservice.dto.response.UploadResponseDto;
 import com.narvalo.photoservice.entity.ScanClassification;
 import com.narvalo.photoservice.service.ScanService;
@@ -57,6 +59,13 @@ public class AdminScanController {
     @GetMapping("/{id}")
     public ResponseEntity<ScanResponseDto> getScan(@PathVariable Long id) {
         return ResponseEntity.ok(scanService.getScan(id));
+    }
+
+    /** Browser scans: the folder's JSON files, before its photos (Google Takeout keeps dates and places there). */
+    @PostMapping("/{id}/sidecars")
+    public ResponseEntity<ScanSidecarsResponseDto> addSidecars(@PathVariable Long id,
+            @Valid @RequestBody ScanSidecarsRequestDto request) {
+        return ResponseEntity.ok(scanService.addSidecars(id, request));
     }
 
     @PostMapping("/{id}/items")

@@ -416,7 +416,8 @@ class ScanIntegrationTest {
         String csv = call(get("/api/v1/admin/scans/" + scanId + "/items.csv"), adminToken)
                 .andReturn().getResponse().getContentAsString();
         call(get("/api/v1/admin/scans/" + scanId), adminToken).andExpect(jsonPath("$.reading").doesNotExist());
-        assertThat(csv).contains(",taken_at,taken_at_source\r\n").contains(savedTime + ",MTIME_TAG\r\n");
+        assertThat(csv).contains(",taken_at,taken_at_source,latitude,longitude,description\r\n")
+                .contains(savedTime + ",MTIME_TAG,,,\r\n");
 
         call(post("/api/v1/admin/scans/" + scanId + "/import"), adminToken, "{\"all\":true}")
                 .andExpect(jsonPath("$.queued").value(3));
@@ -517,7 +518,138 @@ class ScanIntegrationTest {
         assertThat(jobService.queueMissingClips()).isZero();
     }
 
+    @Test
+    void localScan_readsAGoogleTakeout() throws Exception {
+        // One export in two parts, unpacked beside each other: the JSON files are in the other one.
+        Path photos = Files.createDirectories(root.resolve("part1/Takeout/Google Photos/Photos from 2015"));
+        Path json = Files.createDirectories(root.resolve("part2/Takeout/Google Photos/Photos from 2015"));
+        Instant unpacked = Instant.parse("2026-12-01T10:00:00Z");
+        write(photos.resolve("beach.jpg"), jpeg(500, 400, Color.BLUE), unpacked);
+        write(photos.resolve("beach(1).jpg"), jpeg(500, 401, Color.BLUE), unpacked);
+        write(photos.resolve("beach-edited.jpg"), jpeg(500, 402, Color.BLUE), unpacked);
+        write(photos.resolve("alone.jpg"), jpeg(500, 403, Color.BLUE), unpacked);
+        write(photos.resolve("binned.jpg"), jpeg(500, 404, Color.BLUE), unpacked);
+        write(photos.resolve("private.jpg"), jpeg(500, 405, Color.BLUE), unpacked);
+        Files.writeString(json.resolve("beach.jpg.supplemental-metadata.json"),
+                takeout("2015-07-04T12:00:00Z", 52.1, 4.3, "Mum &amp; dad", ""));
+        Files.writeString(json.resolve("beach.jpg.supplemental-metadata(1).json"),
+                takeout("2015-07-05T12:00:00Z", 0, 0, "", ""));
+        Files.writeString(json.resolve("binned.jpg.json"),
+                takeout("2015-07-06T12:00:00Z", 0, 0, "", ",\"trashed\":true"));
+        Files.writeString(json.resolve("private.jpg.supplemental-me.json"),
+                takeout("2015-07-07T12:00:00Z", 0, 0, "", ",\"inLockedFolder\":true"));
+        Files.writeString(json.resolve("metadata.json"), "{\"title\":\"Summer\",\"date\":{\"timestamp\":\"1\"}}");
+
+        long scanId = startScan("{\"source\":\"LOCAL\",\"targetOwnerId\":" + alice.getId() + "}");
+        walker.await(scanId);
+        call(get("/api/v1/admin/scans/" + scanId), adminToken)
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.filesFound").value(7)) // the album's own JSON is just an unsupported file
+                .andExpect(jsonPath("$.filesProcessed").value(7))
+                .andExpect(jsonPath("$.classifications.NEW").value(5))
+                .andExpect(jsonPath("$.classifications.TRASHED").value(1))
+                .andExpect(jsonPath("$.classifications.UNSUPPORTED").value(1));
+        String folder = "part1/Takeout/Google Photos/Photos from 2015/";
+        Map<String, Map<String, Object>> items = items(scanId);
+        assertThat(items.get(folder + "beach.jpg")).containsEntry("takenAt", "2015-07-04T12:00:00Z")
+                .containsEntry("takenAtSource", "TAKEOUT").containsEntry("latitude", 52.1)
+                .containsEntry("description", "Mum & dad");
+        assertThat(items.get(folder + "beach(1).jpg")).containsEntry("takenAt", "2015-07-05T12:00:00Z")
+                .containsEntry("latitude", null);
+        assertThat(items.get(folder + "beach-edited.jpg")).containsEntry("takenAt", "2015-07-04T12:00:00Z");
+        assertThat(items.get(folder + "alone.jpg")).containsEntry("takenAt", "2015-01-01T12:00:00Z")
+                .containsEntry("takenAtSource", "FOLDER"); // Google's year, not when it was unpacked
+        assertThat(items.get(folder + "private.jpg")).containsEntry("sensitive", true);
+
+        call(post("/api/v1/admin/scans/" + scanId + "/import"), adminToken, "{\"all\":true}")
+                .andExpect(jsonPath("$.queued").value(5)); // not the one from the trash
+        assertThat(worker.drain()).isEqualTo(5);
+        Map<String, Media> imported = mediaRepository.findAll().stream()
+                .collect(Collectors.toMap(Media::getOriginalFilename, m -> m));
+        Media beach = imported.get("beach.jpg");
+        assertThat(beach.getStatus()).isEqualTo(MediaStatus.READY);
+        assertThat(beach.getTakenAt()).isEqualTo(Instant.parse("2015-07-04T12:00:00Z"));
+        assertThat(beach.getTakenAtSource()).isEqualTo(TakenAtSource.TAKEOUT);
+        assertThat(beach.getLatitude()).isEqualTo(52.1);
+        assertThat(beach.getLongitude()).isEqualTo(4.3);
+        assertThat(beach.getDescription()).isEqualTo("Mum & dad");
+        assertThat(imported.get("private.jpg").isSensitive()).isTrue();
+        assertThat(imported.get("beach.jpg").isSensitive()).isFalse();
+    }
+
+    @Test
+    void takeoutDate_winsOnlyWhenItWasCorrected() throws Exception {
+        byte[] scanned = dated(jpeg(300, 200, Color.GRAY), "2020:05:05 10:00:00");
+        byte[] camera = dated(jpeg(300, 201, Color.GRAY), "2015:07:04 14:00:00");
+        write(root.resolve("print.jpg"), scanned, null);
+        write(root.resolve("camera.jpg"), camera, null);
+        Files.writeString(root.resolve("print.jpg.json"), takeout("1984-06-01T12:00:00Z", 0, 0, "", ""));
+        Files.writeString(root.resolve("camera.jpg.json"), takeout("2015-07-04T12:00:00Z", 1.5, 2.5, "", ""));
+        long scanId = startScan("{\"source\":\"LOCAL\",\"targetOwnerId\":" + alice.getId() + "}");
+        walker.await(scanId);
+        call(post("/api/v1/admin/scans/" + scanId + "/import"), adminToken, "{\"all\":true}")
+                .andExpect(jsonPath("$.queued").value(2));
+        assertThat(worker.drain()).isEqualTo(2);
+        Map<String, Media> imported = mediaRepository.findAll().stream()
+                .collect(Collectors.toMap(Media::getOriginalFilename, m -> m));
+        assertThat(imported.get("print.jpg").getTakenAt()).isEqualTo(Instant.parse("1984-06-01T12:00:00Z"));
+        assertThat(imported.get("print.jpg").getTakenAtSource()).isEqualTo(TakenAtSource.TAKEOUT);
+        assertThat(imported.get("camera.jpg").getTakenAtSource()).isEqualTo(TakenAtSource.EXIF);
+        assertThat(imported.get("camera.jpg").getLatitude()).isEqualTo(1.5); // the file has none
+    }
+
+    @Test
+    void browserScan_readsAGoogleTakeout() throws Exception {
+        byte[] lake = jpeg(700, 500, Color.CYAN);
+        long scanId = startScan("{\"source\":\"BROWSER\",\"targetOwnerId\":" + alice.getId() + "}");
+        String sidecars = "/api/v1/admin/scans/" + scanId + "/sidecars";
+        String content = takeout("2015-07-04T12:00:00Z", 52.1, 4.3, "Lake", "").replace("\n", "")
+                .replace("\"", "\\\"");
+        call(post(sidecars), adminToken, "{\"files\":[{\"path\":\"2015/lake.jpg.json\",\"content\":\"" + content
+                + "\"},{\"path\":\"2015/other.json\",\"content\":\"not json\"}]}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accepted", hasSize(1)))
+                .andExpect(jsonPath("$.accepted[0]").value("2015/lake.jpg.json"));
+        call(post("/api/v1/admin/scans/" + scanId + "/items"), adminToken,
+                "{\"items\":[" + item("2015/lake.jpg", lake) + "]}").andExpect(status().isOk());
+        call(post(sidecars), adminToken, "{\"files\":[{\"path\":\"a.json\",\"content\":\"{}\"}]}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Send the JSON files before the photos"));
+        call(post(sidecars), aliceToken, "{\"files\":[]}").andExpect(status().isForbidden());
+        call(post("/api/v1/admin/scans/" + scanId + "/finish"), adminToken).andExpect(status().isOk());
+
+        Number itemId = (Number) items(scanId).get("2015/lake.jpg").get("id");
+        String mediaId = JsonPath.read(call(
+                post("/api/v1/admin/scans/" + scanId + "/items/" + itemId + "/upload"), adminToken)
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString(), "$.mediaId");
+        Media media = mediaRepository.findById(UUID.fromString(mediaId)).orElseThrow();
+        assertThat(media.getTakenAt()).isEqualTo(Instant.parse("2015-07-04T12:00:00Z"));
+        assertThat(media.getTakenAtSource()).isEqualTo(TakenAtSource.TAKEOUT);
+        assertThat(media.getLatitude()).isEqualTo(52.1);
+        assertThat(media.getDescription()).isEqualTo("Lake");
+    }
+
     // --- helpers ---
+
+    /** A Takeout JSON file; `more` goes at the end of the object. */
+    private static String takeout(String takenAt, double latitude, double longitude, String description,
+            String more) {
+        return """
+                {"title":"x.jpg","description":"%s","photoTakenTime":{"timestamp":"%d","formatted":"x"},
+                 "geoData":{"latitude":%s,"longitude":%s,"altitude":0.0}%s}
+                """.formatted(description, Instant.parse(takenAt).getEpochSecond(), latitude, longitude, more);
+    }
+
+    /** The JPEG with an EXIF block that only has DateTime. */
+    private static byte[] dated(byte[] jpeg, String date) {
+        byte[] tiff = java.nio.ByteBuffer.allocate(46).put("Exif\0\0".getBytes()).put("MM".getBytes()).putShort((short) 42)
+                .putInt(8).putShort((short) 1).putShort((short) 0x132).putShort((short) 2).putInt(20).putInt(26)
+                .putInt(0).array();
+        java.nio.ByteBuffer out = java.nio.ByteBuffer.allocate(jpeg.length + 4 + 32 + 20);
+        out.put(jpeg, 0, 2).putShort((short) 0xFFE1).putShort((short) (2 + 32 + 20)).put(tiff, 0, 32)
+                .put((date + "\0").getBytes()).put(jpeg, 2, jpeg.length - 2);
+        return out.array();
+    }
 
     private long startScan(String json) throws Exception {
         Number id = JsonPath.read(call(post("/api/v1/admin/scans"), adminToken, json)
