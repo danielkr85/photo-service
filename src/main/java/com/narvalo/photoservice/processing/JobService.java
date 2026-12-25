@@ -118,8 +118,8 @@ public class JobService {
             jobRepository.delete(job);
             return Optional.empty();
         }
-        // A hover-preview job works beside a ready item and leaves it as it is.
-        if (media.getStatus() != MediaStatus.IMPORTING && job.getKind() != JobKind.CLIP) {
+        // Jobs that add a file to a ready item leave the item as it is.
+        if (media.getStatus() != MediaStatus.IMPORTING && job.getKind().changesItem()) {
             media.setStatus(MediaStatus.PROCESSING);
         }
         return Optional.of(new WorkItem(jobId, job.getKind(), media.getStatus(), media.getId(), media.getType(),
@@ -144,9 +144,9 @@ public class JobService {
         });
     }
 
-    /** A hover preview made for a video already in the library: replaces only its CLIP derivative. */
+    /** One file made for an item already in the library: replaces only the derivative of its kind. */
     @Transactional
-    public void finishClip(long jobId, UUID mediaId, GeneratedDerivative clip, JobTrace trace) {
+    public void finishExtra(long jobId, UUID mediaId, GeneratedDerivative made, JobTrace trace) {
         jobRepository.findById(jobId).ifPresent(job -> {
             job.setStatus(JobStatus.DONE);
             job.setLockedUntil(null);
@@ -155,11 +155,11 @@ public class JobService {
             record(job, AttemptOutcome.DONE, null, null, trace);
         });
         if (mediaRepository.existsById(mediaId)) {
-            derivativeRepository.deleteByMediaIdAndKind(mediaId, DerivativeKind.CLIP);
+            derivativeRepository.deleteByMediaIdAndKind(mediaId, made.kind());
             derivativeRepository.flush();
-            derivativeRepository.save(MediaDerivative.builder().mediaId(mediaId).kind(DerivativeKind.CLIP)
-                    .s3Key(clip.key()).mimeType(clip.mimeType()).width(clip.width()).height(clip.height())
-                    .sizeBytes(clip.sizeBytes()).build());
+            derivativeRepository.save(MediaDerivative.builder().mediaId(mediaId).kind(made.kind())
+                    .s3Key(made.key()).mimeType(made.mimeType()).width(made.width()).height(made.height())
+                    .sizeBytes(made.sizeBytes()).build());
         }
     }
 
@@ -176,6 +176,18 @@ public class JobService {
             log.info("Queued {} videos for a hover preview", queued);
         }
         return queued;
+    }
+
+    /**
+     * Queues a PLAYBACK job for every video in an album that would otherwise play from its original file. Run
+     * whenever an album is saved; a job that failed isn't queued again (an admin can retry it).
+     */
+    @Transactional
+    public void queueMissingAlbumCopies() {
+        int queued = jobRepository.queueMissingAlbumCopies(now());
+        if (queued > 0) {
+            log.info("Queued {} album videos for a copy without metadata", queued);
+        }
     }
 
     /** Stores what processing found and made, marks the media READY and the job DONE. */
@@ -240,9 +252,9 @@ public class JobService {
         job.setStatus(JobStatus.FAILED);
         log.warn("Job {} ({}, media {}) failed permanently at {}: {}{}", jobId, file, job.getMediaId(), stage, message,
                 detail == null ? "" : " | " + oneLine(detail));
-        if (job.getKind() == JobKind.CLIP) {
+        if (!job.getKind().changesItem()) {
             record(job, AttemptOutcome.FAILED, message, detail, trace);
-            return Optional.empty(); // the video itself is fine; it just has no hover preview
+            return Optional.empty(); // the item itself is fine; it just lacks the extra file
         }
         if (media != null && media.getStatus() == MediaStatus.IMPORTING) {
             scanItemRepository.findByImportedMediaIdAndImportStatus(media.getId(), ImportStatus.QUEUED)
@@ -351,7 +363,7 @@ public class JobService {
         job.setAttempts(0);
         job.setRunAfter(now);
         job.setUpdatedAt(now);
-        if (job.getKind() == JobKind.CLIP) {
+        if (!job.getKind().changesItem()) {
             return; // the item stays as it is
         }
         mediaRepository.findById(job.getMediaId()).ifPresent(media -> {

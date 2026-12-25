@@ -81,4 +81,21 @@ public interface ProcessingJobRepository extends JpaRepository<ProcessingJob, Lo
                                 and (j.kind = 'CLIP' or j.status in ('PENDING', 'RUNNING')))
             """, nativeQuery = true)
     int queueMissingClips(@Param("now") Instant now);
+
+    /**
+     * One PLAYBACK job for each ready video in an album that has no playback copy and no such job yet.
+     *
+     * @return how many were queued
+     */
+    @Modifying
+    @Query(value = """
+            insert into processing_jobs (media_id, kind, status, attempts, run_after, created_at, updated_at)
+            select m.id, 'PLAYBACK', 'PENDING', 0, :now, :now, :now
+              from media m
+             where m.type = 'VIDEO' and m.status = 'READY' and m.deleted_at is null
+               and exists (select 1 from album_items i where i.media_id = m.id)
+               and not exists (select 1 from media_derivatives d where d.media_id = m.id and d.kind = 'PLAYBACK')
+               and not exists (select 1 from processing_jobs j where j.media_id = m.id and j.kind = 'PLAYBACK')
+            """, nativeQuery = true)
+    int queueMissingAlbumCopies(@Param("now") Instant now);
 }

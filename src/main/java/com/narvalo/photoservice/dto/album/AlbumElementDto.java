@@ -1,0 +1,91 @@
+package com.narvalo.photoservice.dto.album;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+
+import java.util.UUID;
+
+/**
+ * Something placed on a page. {@code x}/{@code y} is the upper left corner before turning it by {@code rotation}
+ * degrees around its centre; it may stick out over the page's edge.
+ * <ul>
+ * <li>MEDIA: {@code mediaId}, with a {@code frame} and {@code caption} (both optional).
+ * <li>STICKER: {@code sticker}.
+ * <li>TEXT: {@code text}, {@code font}, {@code fontSize}, {@code color}.
+ * </ul>
+ */
+public record AlbumElementDto(
+        @NotNull(message = "Element id is required")
+        @Pattern(regexp = AlbumFormats.ID, message = "Invalid element id")
+        String id,
+
+        @NotNull(message = "Element kind is required")
+        Kind kind,
+
+        @NotNull(message = "x is required")
+        @DecimalMin(value = "-2400", message = "x is too small") @DecimalMax(value = "2400", message = "x is too large")
+        Double x,
+
+        @NotNull(message = "y is required")
+        @DecimalMin(value = "-2400", message = "y is too small") @DecimalMax(value = "2400", message = "y is too large")
+        Double y,
+
+        @NotNull(message = "Width is required")
+        @DecimalMin(value = "10", message = "Width is too small")
+        @DecimalMax(value = "2400", message = "Width is too large")
+        Double width,
+
+        @NotNull(message = "Height is required")
+        @DecimalMin(value = "10", message = "Height is too small")
+        @DecimalMax(value = "2400", message = "Height is too large")
+        Double height,
+
+        @NotNull(message = "Rotation is required")
+        @DecimalMin(value = "-360", message = "Rotation must be between -360 and 360")
+        @DecimalMax(value = "360", message = "Rotation must be between -360 and 360")
+        Double rotation,
+
+        UUID mediaId,
+
+        @Valid
+        Frame frame,
+
+        @Size(max = 200, message = "Captions can have at most 200 characters")
+        String caption,
+
+        @Pattern(regexp = AlbumFormats.STICKER, message = "Invalid sticker")
+        String sticker,
+
+        @Size(max = 500, message = "Text can have at most 500 characters")
+        String text,
+
+        @Pattern(regexp = AlbumFormats.NAME, message = "Invalid font")
+        String font,
+
+        @DecimalMin(value = "8", message = "Text is too small") @DecimalMax(value = "300", message = "Text is too large")
+        Double fontSize,
+
+        @Pattern(regexp = AlbumFormats.COLOR, message = "Colours must look like #a1b2c3")
+        String color) {
+
+    public enum Kind { MEDIA, STICKER, TEXT }
+
+    /** {@code style}: a frame the client draws, in {@code color}, {@code width} units wide. */
+    public record Frame(
+            @NotNull(message = "Frame style is required")
+            @Pattern(regexp = AlbumFormats.NAME, message = "Invalid frame style")
+            String style,
+
+            @NotNull(message = "Frame colour is required")
+            @Pattern(regexp = AlbumFormats.COLOR, message = "Colours must look like #a1b2c3")
+            String color,
+
+            @NotNull(message = "Frame width is required")
+            @DecimalMin(value = "0", message = "Frames can't be narrower than 0")
+            @DecimalMax(value = "80", message = "Frames can be at most 80 wide")
+            Double width) { }
+}

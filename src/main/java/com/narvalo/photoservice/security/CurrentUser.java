@@ -15,6 +15,9 @@ public interface CurrentUser {
     /** Whether the caller has the ADMIN role (from the access token). */
     boolean isAdmin();
 
+    /** USER or ADMIN: has the library, a PIN and albums of their own. False for ALBUM_VIEWER. */
+    boolean isMember();
+
     /** Whether the request carries a current unlock token of the caller: they entered their PIN minutes ago. */
     boolean unlocked();
 }

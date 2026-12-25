@@ -1,5 +1,7 @@
 package com.narvalo.photoservice.security;
 
+import com.narvalo.photoservice.repository.AlbumRepository;
+import com.narvalo.photoservice.repository.AlbumSongRepository;
 import com.narvalo.photoservice.repository.GroupRepository;
 import com.narvalo.photoservice.repository.JobAttemptRepository;
 import com.narvalo.photoservice.repository.MediaDerivativeRepository;
@@ -32,6 +34,8 @@ public final class TestDatabase {
         context.getBean(ScanItemRepository.class).deleteAllInBatch();
         context.getBean(ScanRepository.class).deleteAllInBatch();
         context.getBean(SimilarDismissalRepository.class).deleteAll(); // also clears similar_dismissal_items
+        context.getBean(AlbumSongRepository.class).deleteAll();
+        context.getBean(AlbumRepository.class).deleteAll(); // also clears album_items and the album grants
         context.getBean(MediaRepository.class).deleteAll(); // also clears media_tags
         context.getBean(TagRepository.class).deleteAll(); // also clears tag_grants
         context.getBean(GroupRepository.class).deleteAll();

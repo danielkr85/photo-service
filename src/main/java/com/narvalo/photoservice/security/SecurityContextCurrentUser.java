@@ -29,14 +29,24 @@ public class SecurityContextCurrentUser implements CurrentUser {
 
     @Override
     public boolean isAdmin() {
+        return hasRole("ROLE_ADMIN");
+    }
+
+    @Override
+    public boolean isMember() {
+        return isAdmin() || hasRole("ROLE_USER");
+    }
+
+    private static boolean hasRole(String role) {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         return authentication != null && authentication.getAuthorities().stream()
-                .anyMatch(authority -> "ROLE_ADMIN".equals(authority.getAuthority()));
+                .anyMatch(authority -> role.equals(authority.getAuthority()));
     }
 
     @Override
     public boolean unlocked() {
-        return RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes
+        // Someone made an ALBUM_VIEWER may still hold a token from before.
+        return isMember() && RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes
                 && unlockTokens.isValid(attributes.getRequest().getHeader(UnlockTokens.HEADER), id());
     }
 }

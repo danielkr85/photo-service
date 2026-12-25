@@ -1,5 +1,6 @@
 package com.narvalo.photoservice.processing;
 
+import com.narvalo.photoservice.service.AlbumService;
 import com.narvalo.photoservice.service.UploadService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -13,6 +14,7 @@ import org.springframework.stereotype.Component;
 public class MaintenanceScheduler {
 
     private final UploadService uploadService;
+    private final AlbumService albumService;
     private final TrashPurger trashPurger;
     private final ProcessingProperties properties;
 
@@ -23,6 +25,7 @@ public class MaintenanceScheduler {
         }
         try {
             uploadService.cleanupStaleUploads();
+            albumService.cleanupStaleSongs();
         } catch (RuntimeException e) {
             log.warn("Abandoned-upload cleanup failed: {}", e.getMessage());
         }

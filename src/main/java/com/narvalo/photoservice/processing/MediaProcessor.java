@@ -71,6 +71,15 @@ public class MediaProcessor {
                         item.mediaId(), JobTrace.seconds(trace.totalMillis()), trace.summary());
                 return;
             }
+            if (item.kind() == JobKind.PLAYBACK) {
+                trace.begin(JobTrace.Stage.DOWNLOAD);
+                storage.download(item.originalKey(), original);
+                trace.downloaded(Files.size(original));
+                makePlaybackOnly(item, original, dir, trace);
+                log.info("Made the album copy of {} (job {}, media {}) in {}: {}", item.originalFilename(), jobId,
+                        item.mediaId(), JobTrace.seconds(trace.totalMillis()), trace.summary());
+                return;
+            }
             if (item.kind() == JobKind.IMPORT && item.status() == MediaStatus.IMPORTING) {
                 importOriginal(item, original, trace);
                 jobService.imported(item.mediaId());
@@ -218,14 +227,7 @@ public class MediaProcessor {
                 resizer.resize(poster, "image/jpeg", dir.resolve("preview"), properties.previewSize(), 1), trace));
         if (!info.browserSafe(item.extension())) {
             trace.begin(JobTrace.Stage.TRANSCODE);
-            Path playback = videoTools.playbackCopy(original, info, dir);
-            VideoInfo copy = videoTools.probe(playback, trace::note);
-            String key = "derivatives/" + item.mediaId() + "/playback.mp4";
-            trace.begin(JobTrace.Stage.UPLOAD);
-            storage.upload(key, playback, "video/mp4");
-            trace.uploaded(Files.size(playback));
-            derivatives.add(new JobService.GeneratedDerivative(DerivativeKind.PLAYBACK, key, "video/mp4",
-                    orZero(copy.width()), orZero(copy.height()), Files.size(playback)));
+            derivatives.add(storePlayback(item, videoTools.playbackCopy(original, info, dir), trace));
         }
         hoverClip(item, original, info, dir, trace).ifPresent(derivatives::add);
         MediaFacts facts = MediaFacts.video(info);
@@ -248,7 +250,31 @@ public class MediaProcessor {
         Path clip = videoTools.hoverClip(original, info, dir);
         JobService.GeneratedDerivative derivative = storeClip(item, clip, trace);
         trace.begin(JobTrace.Stage.SAVE);
-        jobService.finishClip(item.jobId(), item.mediaId(), derivative, trace);
+        jobService.finishExtra(item.jobId(), item.mediaId(), derivative, trace);
+    }
+
+    /** For videos put in an album: a copy without the original's metadata (place, camera), added beside the rest. */
+    private void makePlaybackOnly(JobService.WorkItem item, Path original, Path dir, JobTrace trace) throws Exception {
+        trace.begin(JobTrace.Stage.PROBE);
+        VideoInfo info = videoTools.probe(original, trace::note);
+        trace.begin(JobTrace.Stage.TRANSCODE);
+        Path copy = info.browserSafe(item.extension())
+                ? videoTools.cleanCopy(original, dir)
+                : videoTools.playbackCopy(original, info, dir);
+        JobService.GeneratedDerivative derivative = storePlayback(item, copy, trace);
+        trace.begin(JobTrace.Stage.SAVE);
+        jobService.finishExtra(item.jobId(), item.mediaId(), derivative, trace);
+    }
+
+    private JobService.GeneratedDerivative storePlayback(JobService.WorkItem item, Path playback, JobTrace trace)
+            throws Exception {
+        VideoInfo copy = videoTools.probe(playback, trace::note);
+        String key = "derivatives/" + item.mediaId() + "/playback.mp4";
+        trace.begin(JobTrace.Stage.UPLOAD);
+        storage.upload(key, playback, "video/mp4");
+        trace.uploaded(Files.size(playback));
+        return new JobService.GeneratedDerivative(DerivativeKind.PLAYBACK, key, "video/mp4", orZero(copy.width()),
+                orZero(copy.height()), Files.size(playback));
     }
 
     /** A nicety: when it can't be made, the video is still fine, so the attempt only notes why. */

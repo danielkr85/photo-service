@@ -25,9 +25,11 @@ interceptor). New DTOs are records.
 
 ## Domain (so far)
 - **User**: copied from finances (email lower-cased + unique, BCrypt `passwordHash` nullable for Google-only users,
-  `googleSubject`, `role` USER/ADMIN, `enabled`). No public sign-up; bootstrap admin from `APP_ADMIN_EMAIL` /
+  `googleSubject`, `role`, `enabled`). Roles: ALBUM_VIEWER (only albums, no PIN), USER (library, PIN, makes albums), ADMIN.
+  `SecurityConfig` ends with `anyRequest().hasAnyRole(USER, ADMIN)`, so new endpoints are closed to
+  ALBUM_VIEWER unless opened on purpose. No public sign-up; bootstrap admin from `APP_ADMIN_EMAIL` /
   `APP_ADMIN_PASSWORD`. Deleting a user removes their refresh tokens and group memberships; 409 while they own
-  media (trash included) or are a scan's target owner.
+  media (trash included) or albums, or are a scan's target owner.
 - **UserGroup** (`user_groups`; "groups" is an SQL keyword): name unique case-insensitively (service check → 409
   plus a unique index on `lower(name)`), optional description, `members` many-to-many via `user_group_members`.
   Admin-only CRUD at `/api/v1/admin/groups`; members are replaced as a whole (`PUT /{id}/members {userIds}`).
@@ -52,6 +54,12 @@ interceptor). New DTOs are records.
   `X-Unlock-Token`); `CurrentUser.unlocked()` checks it. Locked items leave the service without URLs, title or file name:
   in `MediaServiceImpl.summarize`, `detail` (423 `LockedException`), the text filter and `SimilarPhotoServiceImpl`.
   **Anything new that presigns or names an item must check it too.**
+- **Albums** (`albums`, `album_items`, `album_group_grants`, `album_user_grants`, `album_songs`; `AlbumServiceImpl`):
+  content is the `pages` jsonb (`dto/album/`), themes and stickers are names only the UI knows. Sharing opens only the
+  **album owner's own** items, inside the album; others' items stay with whoever sees them anyway, and their elements are
+  stripped for non-editors. ALBUM_VIEWERs have no PIN, so sensitive items are left out for them altogether. People who only have the album never get an original's URL or file name: videos without a
+  playback copy get one (a `PLAYBACK` job: lossless, without metadata), queued on save and at startup.
+  `version` guards content saves (409); take the row lock before reading the album.
 - **Days / timeline / facets**: `MediaStatistics` (Criteria aggregates over the same `Specification` as the listing).
   `GET /media/days` pages by day (cursor = a `yyyy-MM-dd`, older days only): per day the count and a stable sample
   ordered by `md5(uuid_send(id))` (the same every call, so browsers keep the thumbnails cached). A timeline month's
@@ -77,7 +85,7 @@ interceptor). New DTOs are records.
   (metadata, rotation), ffmpeg (poster frame → THUMB/PREVIEW via the resizer, and a PLAYBACK copy unless
   `VideoInfo.browserSafe`), and a CLIP (`VideoTools.hoverClip`; a failure is only a note). `CLIP` jobs add the clip to
   videos already in the library (queued at startup by `JobService.queueMissingClips`) and never change their item,
-  even when they fail. External tools run through `ExternalCommand` (timeouts; stdout and stderr in **separate** temp files: ffprobe
+  even when they fail; so do `PLAYBACK` jobs (`JobKind.changesItem`). External tools run through `ExternalCommand` (timeouts; stdout and stderr in **separate** temp files: ffprobe
   writes warnings to stderr even when it succeeds, and mixing them broke JSON parsing for every iPhone MOV). Tool
   failures carry `detail()` (command, exit code, output tail): `ToolFailedException` (retryable) or
   `UnsupportedMediaException`.

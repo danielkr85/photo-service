@@ -9,6 +9,7 @@ import com.narvalo.photoservice.entity.UserRole;
 import com.narvalo.photoservice.exception.DuplicateResourceException;
 import com.narvalo.photoservice.exception.ResourceNotFoundException;
 import com.narvalo.photoservice.mapper.UserMapper;
+import com.narvalo.photoservice.repository.AlbumRepository;
 import com.narvalo.photoservice.repository.GroupRepository;
 import com.narvalo.photoservice.repository.MediaRepository;
 import com.narvalo.photoservice.repository.RefreshTokenRepository;
@@ -41,6 +42,7 @@ public class UserServiceImpl implements UserService {
     private final GroupRepository groupRepository;
     private final MediaRepository mediaRepository;
     private final ScanRepository scanRepository;
+    private final AlbumRepository albumRepository;
     private final PasswordEncoder passwordEncoder;
     private final CurrentUser currentUser;
     private final Clock clock;
@@ -127,6 +129,10 @@ public class UserServiceImpl implements UserService {
         if (mediaRepository.existsByOwnerId(id)) {
             throw new DuplicateResourceException("This user still owns photos or videos (the trash included). "
                     + "Transfer them to someone else first, or disable the user instead");
+        }
+        if (albumRepository.existsByOwnerId(id)) {
+            throw new DuplicateResourceException("This user still has albums. Delete those first, "
+                    + "or disable the user instead");
         }
         if (scanRepository.existsByTargetOwnerId(id)) {
             throw new DuplicateResourceException("Scans still import for this user. Delete those scans first, "

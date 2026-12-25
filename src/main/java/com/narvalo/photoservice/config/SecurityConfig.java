@@ -43,7 +43,8 @@ import java.util.List;
 /**
  * Stateless security: every request except login (password or Google)/refresh/logout needs a bearer access token
  * issued by
- * {@link JwtTokenService}; {@code /api/v1/admin/**} also needs the ADMIN role.
+ * {@link JwtTokenService}; {@code /api/v1/admin/**} also needs the ADMIN role, and users with the ALBUM_VIEWER role
+ * only reach albums and their own account.
  * <p>
  * CSRF protection is off because credentials travel in the {@code Authorization} header; the only cookie (the
  * refresh token) is {@code SameSite=Strict} and scoped to {@code /api/v1/auth}. Authentication and authorization
@@ -82,7 +83,12 @@ public class SecurityConfig {
                         // Container healthchecks; the reverse proxy only routes /api/*, so this stays internal.
                         .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
-                        .anyRequest().authenticated())
+                        // Everyone: their own account, and the albums they may see (AlbumService checks which).
+                        .requestMatchers("/api/v1/users/me", "/api/v1/users/me/password").authenticated()
+                        .requestMatchers("/api/v1/albums/sharing-options").hasAnyRole("USER", "ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/albums", "/api/v1/albums/{id}").authenticated()
+                        // Changing albums, the library, the PIN and everything added later: closed to ALBUM_VIEWER unless listed above.
+                        .anyRequest().hasAnyRole("USER", "ADMIN"))
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter()))
                         .authenticationEntryPoint(entryPoint)

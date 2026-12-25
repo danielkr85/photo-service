@@ -61,6 +61,9 @@ class UserServiceImplTest {
     private com.narvalo.photoservice.repository.ScanRepository scanRepository;
 
     @Mock
+    private com.narvalo.photoservice.repository.AlbumRepository albumRepository;
+
+    @Mock
     private CurrentUser currentUser;
 
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder(4);
@@ -72,6 +75,7 @@ class UserServiceImplTest {
     @BeforeEach
     void setUp() {
         userService = new UserServiceImpl(userRepository, refreshTokenRepository, groupRepository, mediaRepository, scanRepository,
+                albumRepository,
                 passwordEncoder, currentUser,
                 Clock.fixed(NOW, ZoneOffset.UTC));
         user = User.builder()

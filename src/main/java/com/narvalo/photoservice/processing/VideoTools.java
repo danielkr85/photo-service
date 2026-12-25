@@ -191,6 +191,22 @@ public class VideoTools {
         return out;
     }
 
+    /**
+     * The same picture and sound in a new MP4 without the original's metadata (location, camera, extra data tracks).
+     * Nothing is re-encoded, so it is quick and lossless; only for videos that are already browser-safe.
+     */
+    public Path cleanCopy(Path video, Path dir) throws Exception {
+        requireAvailable();
+        Path out = dir.resolve("playback.mp4");
+        ExternalCommand.Result result = ExternalCommand.run(List.of(ffmpeg, "-v", "error", "-y", "-i",
+                video.toString(), "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-map_metadata", "-1",
+                "-map_chapters", "-1", "-movflags", "+faststart", out.toString()), Duration.ofMinutes(15));
+        if (!result.ok() || !Files.exists(out) || Files.size(out) == 0) {
+            throw new ToolFailedException("Could not copy the video: " + result.summary(), result.detail());
+        }
+        return out;
+    }
+
     private void requireAvailable() throws UnsupportedMediaException {
         if (!available) {
             throw new UnsupportedMediaException("Video processing needs ffmpeg, which isn't installed here");

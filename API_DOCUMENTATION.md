@@ -14,7 +14,7 @@ straight from the browser to S3 (MinIO locally), and admin backfill scans of fol
 Contents: [Authentication](#authentication) · [Errors](#errors) · [Enums](#enums) · [Auth](#auth-endpoints) ·
 [Current user](#current-user) · [Admin users](#admin-users) · [Admin groups](#admin-groups) ·
 [Who sees what](#who-sees-what) · [Tags](#tags) · [Admin tags](#admin-tags) · [Uploads](#uploads) · [Media](#media) ·
-[Trash](#trash) · [Admin media](#admin-media) · [Admin jobs](#admin-jobs) · [Admin scans](#admin-scans)
+[Trash](#trash) · [Albums](#albums) · [Admin media](#admin-media) · [Admin jobs](#admin-jobs) · [Admin scans](#admin-scans)
 
 
 ## Authentication
@@ -48,8 +48,8 @@ Rules worth knowing:
   and share the in-flight request.
 - If `/auth/refresh` returns 401, the session is over (expired, logged out, password changed, user disabled):
   go to the login page.
-- Roles in the token: `USER` or `ADMIN`. Use `user.role` from the login response to show/hide admin screens; the
-  server enforces it anyway (403).
+- Roles in the token: see `UserRole` below. Use `user.role` from the login response to show/hide screens; the server
+  enforces it anyway (403).
 - CORS: the API only accepts cross-origin browser calls (with credentials) from configured origins —
   `http://localhost:4200` locally (`APP_CORS_ALLOWED_ORIGINS`). In production the UI is served from the same
   origin, so CORS does not apply.
@@ -86,9 +86,9 @@ Validation errors (400) add `fields`:
 | 200 / 201 / 204 | OK / created / no content | 201 on create, 204 on delete and some actions |
 | 400 | Bad request | Validation (`fields`), malformed JSON, missing/invalid query parameter, business rule (`message`) |
 | 401 | Not authenticated | Missing/expired/invalid access token (`"Invalid or expired access token"`, `"Authentication is required"`), wrong credentials, invalid refresh token |
-| 403 | Not allowed | You can see it but are not its owner (e.g. editing tags on someone else's photo); non-admin on `/admin/**`; Google user not registered |
+| 403 | Not allowed | You can see it but are not its owner (e.g. editing tags on someone else's photo); non-admin on `/admin/**`; an albums-only account outside its albums; Google user not registered |
 | 404 | Not found | Doesn't exist **or you have no access to it** — other users' data is reported as not found |
-| 409 | Conflict | Duplicate name/email, or deleting something still in use (e.g. a user who still owns media) |
+| 409 | Conflict | Duplicate name/email, or deleting something still in use (e.g. a user who still owns media), or saving an album somebody else changed meanwhile |
 | 423 | Locked | The item is [sensitive](#sensitive-items) and the request has no current unlock token |
 | 429 | Too many requests | Auth rate limit, or sign-in or PIN lockout (see [Auth endpoints](#auth-endpoints)); `Retry-After` header gives the wait in seconds |
 | 500 | Server error | Generic `"An unexpected error occurred"` |
@@ -101,7 +101,7 @@ Validation errors (400) add `fields`:
 
 | Enum | Values |
 |---|---|
-| `UserRole` | `USER`, `ADMIN` |
+| `UserRole` | `ALBUM_VIEWER` (only `/albums` they were given, `/users/me` and `/users/me/password`; 403 everywhere else, the PIN included), `USER` (the library, and making and sharing albums), `ADMIN` (everything) |
 | `MediaType` | `PHOTO`, `VIDEO` |
 | `MediaStatus` | `UPLOADING` (bytes not all sent), `IMPORTING` (a scan import is copying the file in), `PROCESSING` (thumbnails being made), `READY`, `FAILED` (original kept, no thumbnails; see `processingError`) |
 | `TakenAtSource` | `EXIF` (the file's own capture time), `FILE_MTIME` (the file's last-modified time), `FOLDER` (noon of the day in an imported file's `year=/month=/day=` folders), `UPLOAD` (upload time), `MANUAL` (set by the owner) |
@@ -177,7 +177,7 @@ Google-only users (`passwordLogin: false`) can't use this endpoint.
 
 `pin` (4–12 digits) opens [sensitive items](#sensitive-items). The first one needs nothing else; replacing it takes
 `currentPin` or, if it was forgotten, the account `password` (else 400). Five wrong PINs or passwords in a row on these
-two endpoints → 429 for 15 minutes. `unlock` without a PIN set, or with a wrong one → 400.
+two endpoints → 429 for 15 minutes. `ALBUM_VIEWER` accounts have no PIN (403). `unlock` without a PIN set, or with a wrong one → 400.
 
 **`User`**: `{ id, email, displayName, role, enabled, passwordLogin, googleLinked, pinSet, createdAt, updatedAt }`
 
@@ -200,7 +200,8 @@ ADMIN only (others get 403). There is no public sign-up: this is how users are c
 - **Update**: all fields except `password` are required. Setting `password` resets it; resetting it or setting
   `enabled: false` signs the user out everywhere. An admin can't demote, disable or delete themselves (400).
 - **Delete**: removes the user's group memberships. 409 while the user still owns media, trash included
-  (transfer it first, see [Admin media](#admin-media)), or while scans import for them (delete those first).
+  (transfer it first, see [Admin media](#admin-media)), while they own [albums](#albums), or while scans import for
+  them (delete those first).
 
 
 ---
@@ -252,6 +253,8 @@ Every media endpoint applies one rule. An item is **visible** to you if:
 Untagged items, and items whose tags aren't shared with any of your groups, are private to the owner. Only the
 **owner** changes an item's tags and metadata — admins can't, but they can trash, restore and transfer any item. Not visible → **404** (its existence stays
 hidden); visible but not yours to change → **403**.
+
+[Albums](#albums) are separate: sharing one shows its items inside that album only and changes nothing here.
 
 ---
 
@@ -496,6 +499,63 @@ everyone's). Tags are kept, so a restored item is shared as before.
 
 ---
 
+## Albums
+
+Themed albums: pages with photos, videos, stickers and text placed on them, plus music. Reading is for every signed-in
+user; everything else takes the role `USER` or `ADMIN` (403).
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/albums` | — | 200 `AlbumSummary[]`, latest change first |
+| GET | `/albums/{id}` | — | 200 `Album` |
+| POST | `/albums` | `{ title, theme, pages }` | 201 `Album` |
+| PUT | `/albums/{id}` | `{ version, title, description, theme, pages, music }` | 200 `Album` (409 if `version` is outdated) |
+| DELETE | `/albums/{id}` | — | 204 (its items stay in the library; its songs are deleted) |
+| GET | `/albums/sharing-options` | — | 200 `{ groups: [ { id, name } ], users: [ { id, name } ] }` |
+| PUT | `/albums/{id}/sharing` | `{ groupIds, userIds }` (replaced as a whole) | 200 `Album` |
+| POST | `/albums/{id}/songs` | `{ filename, size }` | 201 `{ songId, partSize, parts: [ { partNumber, url } ], expiresAt }` |
+| POST | `/albums/{id}/songs/{songId}/complete` | `{ parts: [ { partNumber, etag } ] }` | 200 `Album` |
+| DELETE | `/albums/{id}/songs/{songId}` | — | 200 `Album` |
+
+**Who**: an album is visible to its owner, admins, the users it is shared with and the members of the groups it is
+shared with (else 404). Only the owner (unless they have become an `ALBUM_VIEWER`) and admins change, share and delete it (else
+403).
+
+**What they see of the items**: sharing an album opens the **album owner's own** items in it to everyone it is shared
+with, inside the album only: they get pictures and a playable copy, never the original file or its name, and the library
+endpoints still answer 404. Items of other owners (`opened: false`) appear only to people who see them in the library
+anyway; for the others the elements are left out of `pages`. The same goes for items in the trash. Editors get all
+elements, with no matching entry in `items` for those they can't see. [Sensitive items](#sensitive-items) are
+`locked`, without URLs, until the viewer unlocks them with their own PIN; an `ALBUM_VIEWER` has none, so for them
+sensitive items are left out as if they weren't there.
+
+**`Album`**: `{ id, title, description, theme, ownerName, mine, canEdit, version, pages, items, music, songs, sharing,
+createdAt, updatedAt }`. `sharing` (`{ groups, users }`, as in the options) is null unless `canEdit`.
+- `items`: `{ id, type, width, height, durationMs, opened, sensitive, locked, thumbUrl, previewUrl, clipUrl,
+  playbackUrl }`. `playbackUrl` is null for photos, and for people who only have the album until a copy without the
+  original's metadata (location, camera) has been made.
+- `songs`: `{ id, filename, sizeBytes, url }` in the order added. MP3 or M4A, at most 50 MB each and 20 per album. The
+  file is PUT in parts to the presigned URLs like an [upload](#uploads). 400 if the stored size isn't the announced one.
+- `music`: `{ kind: NONE | TUNE | SONGS, tune }`; `tune` is a name the client knows, required for `TUNE`.
+
+**`AlbumSummary`**: `{ id, title, description, theme, ownerName, mine, canEdit, shared, pageCount, coverColor, coverUrl,
+updatedAt }`. The cover is the first item the caller may see.
+
+**Pages** (1–60): `{ id, background: { color, pattern }, transition, elements }`. A page is 1200 × 900 units. Up to 80 elements,
+later ones on top: `{ id, kind, x, y, width, height, rotation, … }`, where `x`/`y` is the upper left corner before
+turning by `rotation` degrees around the centre. By `kind`:
+- `MEDIA`: `mediaId`, `frame` (`{ style, color, width }`, width 0–80; or null), `caption` (≤ 200 or null)
+- `STICKER`: `sticker` (`theme/name`)
+- `TEXT`: `text` (≤ 500), `font`, `fontSize` (8–300), `color`
+
+`transition` is how the page appears when it is turned to (null: the client's default). Themes, patterns, transitions,
+frame styles, stickers, fonts and tunes are names (lower-case letters, digits, hyphens) that only the
+client gives a meaning. Colours are `#rrggbb` in lower case. Newly placed items must be visible to the caller and
+`READY` (404 otherwise); items already on the pages may stay whoever saves, and those purged meanwhile are dropped.
+`version` goes up with every PUT; sharing and songs don't change it.
+
+---
+
 ## Admin media
 
 ADMIN only.
@@ -536,11 +596,12 @@ Background processing, ADMIN only. Jobs of trashed items are left out.
 | POST | `/admin/jobs/retry` | — | 200 `{ updated }` (every failed job) |
 
 A retried job starts over with a full set of attempts and its item goes back to `PROCESSING` (a `CLIP` job, which only
-adds a video's hover clip, never changes its item: when it fails the video stays `READY`, just without a clip). Imports that fail before
+adds a video's hover clip, or a `PLAYBACK` job, which makes the copy album viewers play, never changes its item: when
+it fails the video stays `READY`, just without it). Imports that fail before
 the file is copied don't appear here: see the scan's items.
 
 **`JobPage`**: `{ items, page, size, totalItems, totalPages, counts: { "PENDING": 0, "RUNNING": 0, "FAILED": 2 } }` with
-items `{ id, mediaId, kind (PROCESS | IMPORT | CLIP), status, attempts, error, originalFilename, ownerName, runAfter,
+items `{ id, mediaId, kind (PROCESS | IMPORT | CLIP | PLAYBACK), status, attempts, error, originalFilename, ownerName, runAfter,
 updatedAt }`.
 
 **`JobDetail`**: the job's fields plus the file (`mediaId, originalFilename, mediaType, mimeType, sizeBytes,
